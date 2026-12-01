@@ -2,29 +2,33 @@
 
 from __future__ import annotations
 
+import html
 import hmac
 import json
 import mimetypes
+import os
 import queue
 import secrets
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from . import config, training, tools, update
 from .agent import Runner, SessionBus
 from .browser import BrowserHub
 from .hooks import Hooks
 from .mcp import McpHub
-from .store import Store
+from .store import ID_RE, Store
 from .version import VERSION
 
 UI_DIR = config.UI_DIR
 MAX_BODY = 24 * 1024 * 1024
-COOKIE = "nx_token"
+MAX_MESSAGE_CHARS = 200_000
 
 
 def _token() -> str:
@@ -38,16 +42,44 @@ def _token() -> str:
         pass
     value = secrets.token_urlsafe(32)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(value, encoding="utf-8")
+    try:
+        # O_EXCL + 0600: файл не появляется на мгновение доступным всем.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            existing = path.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
     return value
 
 
 TOKEN = _token()
 
 
+def _config_stamp() -> tuple[tuple[str, int, int], ...]:
+    stamp = []
+    for path in (config.CONFIG_PATH, config.LEGACY_CONFIG):
+        try:
+            stat = path.stat()
+            stamp.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    return tuple(stamp)
+
+
 class App:
     def __init__(self) -> None:
         self.cfg = config.load()
+        self._cfg_stamp = _config_stamp()
         self.store = Store()
         self.bus = SessionBus()
         self.hub = BrowserHub(self.cfg.get("browser", {}))
@@ -74,13 +106,40 @@ class App:
                 self.cfg = config.save({**self.cfg, **patch})
             else:
                 self.cfg = config.load()
+            self._cfg_stamp = _config_stamp()
             self.hub.cfg = self.cfg.get("browser", {})
+            hooks_path = Path(self.cfg.get("hooks_file") or (config.DATA / "hooks.json"))
+            workspace = Path(self.cfg.get("workspace") or config.WORKSPACE)
+            if (hooks_path.resolve() != self.hooks.path
+                    or workspace.resolve() != self.hooks.workspace):
+                # Смена файла хуков/рабочей папки применяется без рестарта.
+                self.hooks = Hooks(hooks_path, workspace)
+                self.runner.hooks = self.hooks
             return self.cfg
 
-    def state(self) -> dict[str, Any]:
-        models: list[str] = []
+    _models_cache: dict[str, Any] = {"when": 0.0, "stamp": None, "list": []}
+
+    def _models_cached(self) -> list[str]:
+        stamp = _config_stamp()
+        now = time.monotonic()
+        if (now - self._models_cache["when"] < 15.0
+                and self._models_cache["stamp"] == stamp):
+            return self._models_cache["list"]
         try:
             models = provider_models(self.cfg)
+        except Exception:
+            models = self._models_cache["list"] if self._models_cache["stamp"] == stamp else []
+        self._models_cache.update({"when": now, "stamp": stamp, "list": models})
+        return models
+
+    def state(self) -> dict[str, Any]:
+        # Правка data/config.json руками применяется без перезапуска демона.
+        if _config_stamp() != self._cfg_stamp:
+            self.refresh()
+        models: list[str] = []
+        try:
+            # B2/B3: /api/state дергают часто; опрос провайдеров по сети — не чаще раза в 15 с.
+            models = self._models_cached()
         except Exception:
             models = []
         provider_id = self.cfg.get("provider") or ""
@@ -111,6 +170,17 @@ def provider_models(cfg: dict[str, Any]) -> list[str]:
     return list_models(cfg)
 
 
+def provider_delete(cfg: dict[str, Any], provider_id: str) -> tuple[str, str, int, Any]:
+    """Удаление провайдера из конфига. Возвращает (ошибка, данные/код, http-статус, словарь)."""
+    providers = cfg.get("providers") or {}
+    if provider_id not in providers:
+        return "нет такого провайдера", "ev.noProvider", 404, None
+    if provider_id == cfg.get("provider"):
+        return "провайдер активен — сначала выбери другой", "ev.providerActive", 409, None
+    rest = {k: v for k, v in providers.items() if k != provider_id}
+    return "", "", 0, rest
+
+
 APP = App()
 
 
@@ -125,22 +195,36 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args: Any) -> None:  # тихий лог
         pass
 
+    def setup(self) -> None:
+        super().setup()
+        # Slowloris: без таймаута поток навсегда застревает в readline/чтении тела.
+        try:
+            self.connection.settimeout(30)
+        except OSError:
+            pass
+
     # ---------------------------------------------------------------- helpers
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
               extra: dict[str, str] | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not extra or "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
         # интерфейс и API нельзя встраивать в чужой iframe: иначе страница
         # может подсунуть нашу вкладку и работать с ней кликами
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # Клиент ушёл: не пытаемся отправить поверх него ещё один ответ.
+            self.close_connection = True
 
     # ---------------------------------------------------------------- доступ
     def _host_ok(self) -> bool:
@@ -158,55 +242,82 @@ class Handler(BaseHTTPRequestHandler):
     def _origin_ok(self) -> bool:
         origin = (self.headers.get("Origin") or "").strip().lower()
         if not origin:
-            # Без Origin приходят только переходы браузера (GET). Для
-            # изменяющих запросов это либо чужой iframe, либо старый клиент —
-            # разрешать им доступ нельзя.
-            return self.command in ("GET", "HEAD")
+            # Токен больше не принимается из Cookie, а заголовок X-Nexus-Token
+            # нельзя поставить из чужой формы. Поэтому запрос без Origin — это
+            # curl/CLI, а не CSRF; разрешаем, но только с валидным токеном.
+            return True
         port = self.server.server_address[1]
         return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}",
                           f"http://[::1]:{port}")
 
     def _authorized(self) -> bool:
         supplied = self.headers.get("X-Nexus-Token") or ""
-        if not supplied:
-            for part in (self.headers.get("Cookie") or "").split(";"):
-                key, _, value = part.strip().partition("=")
-                if key == COOKIE:
-                    supplied = value
-                    break
+        if (not supplied and self.command == "GET"
+                and self.path.split("?")[0].endswith("/events")):
+            # EventSource не умеет заголовки, поэтому SSE получает токен в query.
+            query = parse_qs(urlsplit(self.path).query)
+            supplied = (query.get("token") or [""])[0]
         return bool(supplied) and hmac.compare_digest(supplied, TOKEN)
 
     def _deny(self) -> None:
+        # Недочитанное тело в keep-alive стало бы «следующим запросом».
+        self.close_connection = True
         if self.path.startswith("/api/"):
             self._json({"error": "unauthorized", "code": "ev.unauthorized"}, 401)
         else:
             self._send(403, b"forbidden", "text/plain; charset=utf-8")
 
     def _json(self, data: Any, code: int = 200) -> None:
-        self._send(code, json.dumps(data, ensure_ascii=False).encode())
+        try:
+            body = json.dumps(data, ensure_ascii=False).encode()
+        except (TypeError, ValueError, RecursionError):
+            body = b'{"error":"unserializable response","code":"ev.internal"}'
+            code = 500
+        self._send(code, body)
 
     def _body(self) -> dict[str, Any]:
+        if self.headers.get("Transfer-Encoding"):
+            # BaseHTTPRequestHandler не разбирает chunked: иначе остаток тела
+            # станет следующим запросом в keep-alive.
+            self.close_connection = True
+            raise _BadBody("Transfer-Encoding не поддерживается")
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) > 1 and len({item.strip() for item in lengths}) != 1:
+            self.close_connection = True
+            raise _BadBody("противоречивый Content-Length")
+        raw_length = (lengths[0] if lengths else "0").strip()
+        if not raw_length.isdigit():
+            raise _BadBody("некорректный Content-Length")
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(raw_length)
         except ValueError as exc:
             raise _BadBody("некорректный Content-Length") from exc
-        if length <= 0:
+        if length < 0:
+            raise _BadBody("некорректный Content-Length")
+        if length == 0:
             return {}
         if length > MAX_BODY:
             # Остаток тела нельзя оставлять в keep-alive сокете: он станет
             # «следующим запросом». Закрываем соединение, не вычитывая гигабайты.
             self.close_connection = True
             raise _BadBody("тело запроса слишком большое")
-        raw = self.rfile.read(length)
+        try:
+            raw = self.rfile.read(length)
+        except OSError as exc:
+            self.close_connection = True
+            raise _BadBody("тело запроса не дочитано") from exc
+        if len(raw) != length:
+            self.close_connection = True
+            raise _BadBody("тело запроса не дочитано")
         try:
             data = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
             raise _BadBody("некорректный JSON") from exc
         if not isinstance(data, dict):
             raise _BadBody("ожидался JSON-объект")
         return data
 
-    def _static(self, rel: str, cookie: bool = False) -> None:
+    def _static(self, rel: str, token: bool = False) -> None:
         base = Path(UI_DIR).resolve()
         path = (base / rel.lstrip("/")).resolve()
         if not path.is_relative_to(base) or not path.is_file():
@@ -215,11 +326,39 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if path.suffix in (".js", ".css", ".html"):
             ctype += "; charset=utf-8"
-        extra = { "Set-Cookie": f"{COOKIE}={TOKEN}; Path=/; HttpOnly; SameSite=Strict" } if cookie else None
-        self._send(200, path.read_bytes(), ctype, extra)
+        try:
+            body = path.read_bytes()
+        except OSError:
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        # JS/CSS без кэша: после обновления харнесса браузер не должен
+        # смешивать новый HTML со старым app.js.
+        extra = {"Cache-Control": "no-cache"}
+        if token and path.suffix == ".html":
+            # Токен уходит только в разметку страницы, которую мы отдали сами.
+            # Cookie не нужна: она превращала любой GET / в выдачу доступа.
+            meta = f'<meta name="nexus-token" content="{html.escape(TOKEN)}">'
+            body = body.replace(b"</head>", (meta + "\n</head>").encode(), 1)
+            extra = {"Cache-Control": "no-store"}
+        self._send(200, body, ctype, extra)
 
     # ---------------------------------------------------------------- GET
     def do_GET(self) -> None:
+        # Тело GET/DELETE не читается: оставлять его в keep-alive нельзя.
+        if (self.headers.get("Transfer-Encoding")
+                or self.headers.get("Content-Length") not in (None, "", "0")):
+            self.close_connection = True
+        try:
+            self._get()
+        except Exception as exc:  # noqa: BLE001
+            self.close_connection = True
+            try:
+                self._json({"error": f"внутренняя ошибка: {type(exc).__name__}",
+                            "code": "ev.internal", "vars": {}}, 500)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _get(self) -> None:
         path = self.path.split("?")[0]
         parts = [p for p in path.split("/") if p]
 
@@ -233,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             if not self._origin_ok():
                 return self._deny()
-            return self._static("index.html", cookie=True)
+            return self._static("index.html", token=True)
         if path in ("/app.js", "/i18n.js", "/style.css", "/favicon.svg"):
             return self._static(path)
         if path == "/api/state":
@@ -271,15 +410,22 @@ class Handler(BaseHTTPRequestHandler):
             if not shot.is_relative_to(base):
                 return self._send(403, b"forbidden", "text/plain; charset=utf-8")
             if shot.is_file():
-                return self._send(200, shot.read_bytes(), "image/png")
+                try:
+                    return self._send(200, shot.read_bytes(), "image/png")
+                except OSError:
+                    return self._send(404, b"no shot", "text/plain")
             return self._send(404, b"no shot", "text/plain")
 
         return self._send(404, b"not found", "text/plain; charset=utf-8")
 
     # ---------------------------------------------------------------- POST
     def _post_allowed(self) -> int:
-        if not self._host_ok() or not self._authorized() or not self._origin_ok():
+        if not self._host_ok():
+            return 403
+        if not self._authorized():
             return 401
+        if not self._origin_ok():
+            return 403
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         return 0 if ctype == "application/json" else 415
 
@@ -287,7 +433,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._post()
         except _BadBody as exc:
+            # Тело могло остаться непрочитанным — keep-alive продолжать нельзя.
+            self.close_connection = True
             self._json({"error": str(exc), "code": "ev.badBody", "vars": {}}, 400)
+        except Exception as exc:  # noqa: BLE001
+            self.close_connection = True
+            try:
+                self._json({"error": f"внутренняя ошибка: {type(exc).__name__}",
+                            "code": "ev.internal", "vars": {}}, 500)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _post(self) -> None:
         path = self.path.split("?")[0]
@@ -295,8 +450,11 @@ class Handler(BaseHTTPRequestHandler):
 
         rejected = self._post_allowed()
         if rejected:
+            self.close_connection = True
             if rejected == 415:
                 return self._send(415, b"json required", "text/plain; charset=utf-8")
+            if rejected == 403:
+                return self._send(403, b"forbidden", "text/plain; charset=utf-8")
             return self._deny()
 
         if path == "/api/sessions":
@@ -321,20 +479,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({**result, "stats": training.stats()})
 
         if path == "/api/training/seed":
+            self._body()  # даже если тело не нужно, его нельзя оставлять в сокете
             script = config.ROOT / "packaging" / "seed_training.py"
             if not script.exists():
                 return self._json({"error": "нет packaging/seed_training.py",
                                    "code": "ev.noSeedScript", "vars": {}}, 404)
-            done = subprocess.run([sys.executable, str(script)], cwd=str(config.ROOT),
-                                  capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=600)
+            try:
+                done = subprocess.run([sys.executable, str(script)], cwd=str(config.ROOT),
+                                      capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", timeout=600)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return self._json({"ok": False, "error": f"seed не запустился: {exc}",
+                                   "code": "ev.seedFailed", "vars": {}}, 500)
             return self._json({"ok": done.returncode == 0,
                                "output": (done.stdout or done.stderr or "")[-1500:],
                                "stats": training.stats()})
 
         if path == "/api/training/compose":
             body = self._body()
-            counts = training.compose(body.get("categories") or [])
+            categories = body.get("categories") or []
+            if (not isinstance(categories, list)
+                    or len(categories) > len(training.CATEGORY_IDS)
+                    or any(not isinstance(item, str) for item in categories)):
+                return self._json({"error": "категории должны быть списком строк",
+                                   "code": "ev.trainBadCategories", "vars": {}}, 400)
+            counts = training.compose(categories, body.get("val_ratio", 0.03))
             return self._json(counts)
 
         if path == "/api/training/start":
@@ -342,9 +511,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(result, 409 if result.get("error") else 200)
 
         if path == "/api/training/stop":
+            self._body()
             return self._json(training.stop())
 
         if path == "/api/update":
+            self._body()
             result = update.apply()
             APP.update_state = update.check(force=True)
             return self._json({**result, "state": APP.update_state})
@@ -354,9 +525,10 @@ class Handler(BaseHTTPRequestHandler):
             if "mode" in body and not config.valid_mode(body.get("mode")):
                 return self._json({"error": "неизвестный режим", "code": "ev.badMode",
                                    "vars": {}}, 400)
-            if "workspace" in body and not isinstance(body["workspace"], str):
-                return self._json({"error": "workspace должен быть строкой",
-                                   "code": "ev.badConfig", "vars": {"field": "workspace"}}, 400)
+            for field in ("workspace", "hooks_file"):
+                if field in body and not isinstance(body[field], str):
+                    return self._json({"error": f"{field} должен быть строкой",
+                                       "code": "ev.badConfig", "vars": {"field": field}}, 400)
             if "max_steps" in body:
                 steps = body["max_steps"]
                 if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= 200:
@@ -387,6 +559,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     return self._json({"error": "пустое сообщение", "code": "ev.emptyMessage",
                                        "vars": {}}, 400)
+                if len(text) > MAX_MESSAGE_CHARS:
+                    return self._json({"error": "сообщение слишком длинное",
+                                       "code": "ev.messageTooLong",
+                                       "vars": {"max": MAX_MESSAGE_CHARS}}, 413)
                 if APP.store.get(session_id) is None:
                     return self._json({"error": "нет сессии", "code": "ev.noSession",
                                        "vars": {}}, 404)
@@ -399,9 +575,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"started": started},
                                   200 if started else 409)
             if action == "stop":
+                self._body()
+                # Незнакомый id иначе навсегда создавал Event в SessionBus:
+                # токен-клиент мог раздувать память случайными адресами.
+                if not ID_RE.fullmatch(session_id):
+                    return self._json({"error": "нет сессии", "code": "ev.noSession",
+                                       "vars": {}}, 404)
+                if (APP.store.get(session_id) is None
+                        and not APP.runner.is_running(session_id)):
+                    return self._json({"error": "нет сессии", "code": "ev.noSession",
+                                       "vars": {}}, 404)
                 APP.bus.stop(session_id)
                 return self._json({"ok": True})
 
+        # неизвестный маршрут: вычитываем тело, иначе keep-alive сломается
+        self._body()
         # удаление сессии — только DELETE, POST остаётся для сообщений/остановки
         return self._send(404, b"not found", "text/plain; charset=utf-8")
 
@@ -410,38 +598,103 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
         if not self._host_ok() or not self._authorized() or not self._origin_ok():
             return self._deny()
+        try:
+            self._body()
+        except _BadBody as exc:
+            self.close_connection = True
+            return self._json({"error": str(exc), "code": "ev.badBody", "vars": {}}, 400)
+        if len(parts) == 3 and parts[:2] == ["api", "providers"]:
+            err, code, status, rest = provider_delete(APP.cfg, parts[2])
+            if status:
+                return self._json({"error": err, "code": code, "vars": {}}, status)
+            APP.refresh({"providers": rest})
+            return self._json({"deleted": parts[2]})
         if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
-            return self._json({"deleted": APP.store.delete(parts[2])})
+            # Удалять файл под работающим ходом нельзя: воркер продолжит
+            # выполнять инструменты без сессии, а часть инструментов (браузер,
+            # мышь) не проверяет Stop во время вызова. Останавливаем и просим
+            # повторить удаление, когда ход действительно завершится.
+            if APP.runner.is_running(parts[2]):
+                APP.bus.stop(parts[2])
+                return self._json({"error": "сессия ещё выполняется — остановлена, повторите удаление",
+                                   "code": "ev.sessionBusy", "vars": {}}, 409)
+            deleted = APP.store.delete(parts[2])
+            if deleted:
+                APP.bus.forget(parts[2])
+            if deleted and APP.hooks:
+                APP.hooks.fire("session_end", session=parts[2])
+            return self._json({"deleted": deleted})
         return self._send(404, b"not found", "text/plain; charset=utf-8")
 
     # ---------------------------------------------------------------- SSE
     def _sse(self, session_id: str) -> None:
         q = APP.bus.subscribe(session_id)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                # Медленный/зависший клиент не должен держать поток и очередь вечно.
+                self.connection.settimeout(60)
+            except OSError:
+                pass
             self.wfile.write(b": nexus stream\n\n")
             self.wfile.flush()
             while True:
                 try:
                     event = q.get(timeout=15)
-                    payload = json.dumps(event, ensure_ascii=False)
+                    try:
+                        payload = json.dumps(event, ensure_ascii=False)
+                    except (TypeError, ValueError, RecursionError):
+                        continue
                     self.wfile.write(f"data: {payload}\n\n".encode())
                 except queue.Empty:
                     self.wfile.write(b": ping\n\n")
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, OSError, TypeError, ValueError,
+                RecursionError):
+            # Событие с несериализуемым полем не должно ломать уже отправленный
+            # SSE-ответ повторной попыткой послать JSON-ошибку.
+            self.close_connection = True
         finally:
+            # Ошибка уже на этапе заголовков тоже не должна оставлять очередь.
             APP.bus.unsubscribe(session_id, q)
 
 
+def _daemon_log(message: str) -> None:
+    try:
+        config.DATA.mkdir(parents=True, exist_ok=True)
+        path = config.DATA / "daemon.log"
+        if path.exists() and path.stat().st_size > 1024 * 1024:
+            os.replace(path, path.with_suffix(".log.1"))
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
 def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
-    server = ThreadingHTTPServer((host, port), Handler)
+    _daemon_log(f"запуск на http://{host}:{port}/, версия {VERSION}")
+    # Браузер агента не должен открывать собственный UI: в его DOM лежит токен.
+    os.environ["NEXUS_DAEMON_PORT"] = str(port)
+    try:
+        server = ThreadingHTTPServer((host, port), Handler)
+    except OSError as exc:
+        _daemon_log(f"не удалось занять {host}:{port}: {exc}")
+        # App уже мог поднять MCP и Playwright: занятый порт не должен
+        # оставлять их сиротами.
+        try:
+            APP.mcp.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            APP.hub.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     server.daemon_threads = True
     print(f"Nexus-AI-HARNESS: http://{host}:{port}/  (модель: {APP.cfg.get('model') or '—'}, "
           f"режим: {APP.cfg.get('mode')})")
@@ -449,5 +702,18 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nостановлено")
+    except Exception as exc:  # noqa: BLE001
+        _daemon_log(f"сбой демона: {type(exc).__name__}: {exc}")
+        raise
     finally:
         server.server_close()
+        _daemon_log("остановлен")
+        # MCP-серверы и Playwright — отдельные процессы; не оставляем сиротами.
+        try:
+            APP.mcp.close()
+        except Exception as exc:  # noqa: BLE001
+            _daemon_log(f"ошибка закрытия MCP: {exc}")
+        try:
+            APP.hub.stop()
+        except Exception as exc:  # noqa: BLE001
+            _daemon_log(f"ошибка закрытия браузера: {exc}")
