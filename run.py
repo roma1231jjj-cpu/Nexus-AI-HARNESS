@@ -15,7 +15,20 @@ if __name__ == "__main__":
             raise SystemExit(0 if result.get("ok") else 1)
         print(update.check(force=True))
         raise SystemExit(0)
-    from nexus.daemon import serve
+    from nexus.cli import PortError, port_from_args
+    from app_main import prepare
 
-    port = int(next((a for a in args if a.isdigit()), 8848))
-    serve(port=port)
+    try:
+        port = port_from_args(args)
+    except PortError as exc:
+        print(f"Nexus-AI-HARNESS: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    prepare()
+    # Импорт демона поднимает App (конфиг, MCP, хуки): только после проверки порта.
+    from nexus.daemon import serve
+    try:
+        serve(port=port)
+    except OSError as exc:
+        print(f"Nexus-AI-HARNESS: не удалось занять порт {port}: {exc}",
+              file=sys.stderr)
+        raise SystemExit(2) from exc

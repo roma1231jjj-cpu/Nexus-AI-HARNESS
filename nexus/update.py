@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -44,43 +45,78 @@ def available() -> bool:
     return (ROOT / ".git").exists() and _git("rev-parse", "--is-inside-work-tree")[0] == 0
 
 
+def _version_tuple(text: str) -> tuple[int, ...]:
+    value = str(text or "").strip().lstrip("vV").split("-", 1)[0]
+    try:
+        return tuple(int(part) for part in value.split(".") if part.isdigit())
+    except ValueError:
+        return (0,)
+
+
+def _write_stamp(result: dict[str, Any]) -> None:
+    try:
+        STAMP.parent.mkdir(parents=True, exist_ok=True)
+        STAMP.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _release() -> dict[str, Any]:
     request = urllib.request.Request(RELEASES_API, headers={
         "User-Agent": f"Nexus-AI-HARNESS/{VERSION}",
         "Accept": "application/vnd.github+json",
     })
     with urllib.request.urlopen(request, timeout=25) as response:
-        return json.loads(response.read().decode("utf-8"))
+        raw = response.read(3 * 1024 * 1024 + 1)
+    if len(raw) > 3 * 1024 * 1024:
+        raise ValueError("ответ GitHub слишком большой")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _stamp_fresh() -> bool:
+    try:
+        return STAMP.exists() and time.time() - STAMP.stat().st_mtime < CHECK_EVERY
+    except OSError:
+        return False
 
 
 def _frozen_status(force: bool = False) -> dict[str, Any]:
-    fresh = STAMP.exists() and time.time() - STAMP.stat().st_mtime < CHECK_EVERY
+    fresh = _stamp_fresh()
     cached: dict[str, Any] = {}
     if STAMP.exists():
         try:
-            cached = json.loads(STAMP.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            raw_cached = json.loads(STAMP.read_text(encoding="utf-8"))
+            cached = raw_cached if isinstance(raw_cached, dict) else {}
+        except (OSError, ValueError, RecursionError):
             cached = {}
     if not force and fresh and cached.get("mode") == "release":
+        # Старый кэш мог считать «более новой» любую другую версию, включая
+        # откат на предыдущий тег.
+        cached["behind"] = int(_version_tuple(str(cached.get("latest") or ""))
+                               > _version_tuple(VERSION))
         return cached
     try:
         data = _release()
+        if not isinstance(data, dict):
+            raise ValueError("GitHub вернул не объект релиза")
         latest = str(data.get("tag_name") or "")
+        raw_assets = data.get("assets") if isinstance(data.get("assets"), list) else []
         assets = [{"name": item.get("name"), "url": item.get("browser_download_url"),
                    "size": item.get("size"), "digest": item.get("digest")}
-                  for item in data.get("assets") or []]
+                  for item in raw_assets if isinstance(item, dict)]
+        latest_version = latest.lstrip("vV")
         result = {
-            "ok": True, "mode": "release", "current": VERSION, "latest": latest.lstrip("v"),
-            "behind": 0 if latest.lstrip("v") == VERSION else 1,
+            "ok": True, "mode": "release", "current": VERSION, "latest": latest_version,
+            "behind": int(_version_tuple(latest_version) > _version_tuple(VERSION)),
             "html": data.get("html_url"), "assets": assets,
             "dirty": False, "checked": int(time.time()),
         }
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, TypeError,
+            json.JSONDecodeError, http.client.HTTPException, RecursionError) as exc:
         result = {"ok": False, "mode": "release", "reason": f"нет связи с GitHub: {exc}",
                   "code": "ev.updateOffline", "vars": {"e": str(exc)},
                   "current": VERSION, "checked": int(time.time())}
-    STAMP.parent.mkdir(parents=True, exist_ok=True)
-    STAMP.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    _write_stamp(result)
     return result
 
 
@@ -104,7 +140,10 @@ def status() -> dict[str, Any]:
         if code == 0 and counts:
             parts = counts.split()
             if len(parts) == 2:
-                ahead, behind = int(parts[0]), int(parts[1])
+                try:
+                    ahead, behind = int(parts[0]), int(parts[1])
+                except ValueError:
+                    ahead = behind = 0
     return {
         "ok": True, "branch": branch, "remote": remote, "commit": local,
         "committed": when, "subject": subject, "behind": behind, "ahead": ahead,
@@ -118,13 +157,15 @@ def check(force: bool = False) -> dict[str, Any]:
         return _frozen_status(force=force)
     if not available():
         return {"ok": False, "reason": "это не git-копия", "code": "ev.updateNotGit", "vars": {}}
-    fresh = STAMP.exists() and time.time() - STAMP.stat().st_mtime < CHECK_EVERY
+    fresh = _stamp_fresh()
     if not force and fresh:
         return status()
-    _git("fetch", "--quiet", "--prune", timeout=90)
+    fetch_code, fetch_out = _git("fetch", "--quiet", "--prune", timeout=90)
     result = status()
-    STAMP.parent.mkdir(parents=True, exist_ok=True)
-    STAMP.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    if fetch_code != 0:
+        result["ok"] = False
+        result["fetch_error"] = fetch_out[-500:] or "git fetch завершился с ошибкой"
+    _write_stamp(result)
     return result
 
 
@@ -165,37 +206,63 @@ def _apply_release() -> dict[str, Any]:
         return {"ok": True, "output": f"уже последняя версия ({VERSION})",
                 "code": "ev.updateLatest", "vars": {"v": VERSION}}
     exe = Path(sys_executable())
-    asset = next((a for a in state.get("assets", [])
-                  if a["name"] == ASSETS["portable"]), None)
+    assets = state.get("assets") if isinstance(state.get("assets"), list) else []
+    asset = next((a for a in assets if isinstance(a, dict)
+                  and a.get("name") == ASSETS["portable"]), None)
     if not asset:
         return {"ok": False, "reason": "в релизе нет файла Nexus-AI-HARNESS.exe",
                 "code": "ev.updateNoAsset", "vars": {}}
     target = exe.with_suffix(".exe.new")
-    expect_size = int(asset.get("size") or 0)
+    if target.is_symlink():
+        # Иначе запись «нового exe» уйдёт в чужой файл по ссылке.
+        return {"ok": False, "reason": "файл обновления .exe.new — символическая ссылка",
+                "code": "ev.updateBadAsset", "vars": {}}
+    url = str(asset.get("url") or "")
+    if not url.startswith("https://"):
+        # Не даём подменить exe локальным file:// или http-адресом.
+        return {"ok": False, "reason": "в релизе небезопасная ссылка на exe",
+                "code": "ev.updateBadAsset", "vars": {}}
+    try:
+        expect_size = int(asset.get("size") or 0)
+    except (TypeError, ValueError):
+        expect_size = 0
+    max_size = 512 * 1024 * 1024
+    if expect_size > max_size:
+        return {"ok": False, "reason": "файл обновления слишком большой",
+                "code": "ev.updateBadAsset", "vars": {}}
     digest = str(asset.get("digest") or "").lower()
     hasher = hashlib.sha256()
     total = 0
+    def drop() -> None:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     try:
-        request = urllib.request.Request(asset["url"], headers={
+        request = urllib.request.Request(url, headers={
             "User-Agent": f"Nexus-AI-HARNESS/{VERSION}"})
         with urllib.request.urlopen(request, timeout=180) as response, open(target, "wb") as fh:
             while True:
                 chunk = response.read(1 << 20)
                 if not chunk:
                     break
-                hasher.update(chunk)
                 total += len(chunk)
+                if total > max_size:
+                    raise ValueError("файл обновления слишком большой")
+                hasher.update(chunk)
                 fh.write(chunk)
-    except (urllib.error.URLError, OSError) as exc:
-        target.unlink(missing_ok=True)
+    except (urllib.error.URLError, OSError, ValueError,
+            http.client.HTTPException) as exc:
+        drop()
         return {"ok": False, "reason": f"не скачалось: {exc}",
                 "code": "ev.updateDownloadFailed", "vars": {"e": str(exc)}}
     if expect_size and total != expect_size:
-        target.unlink(missing_ok=True)
+        drop()
         return {"ok": False, "reason": f"скачано {total} байт вместо {expect_size} — файл оборван",
                 "code": "ev.updateDownloadFailed", "vars": {}}
     if digest.startswith("sha256:") and hasher.hexdigest() != digest[7:]:
-        target.unlink(missing_ok=True)
+        drop()
         return {"ok": False, "reason": "SHA-256 скачанного файла не совпал с релизом",
                 "code": "ev.updateHashMismatch", "vars": {}}
     return {"ok": True, "output": f"скачана версия {state.get('latest')} — применится при следующем запуске",
@@ -215,16 +282,34 @@ def apply_pending() -> bool:
         return False
     exe = Path(sys_executable())
     fresh = exe.with_suffix(".exe.new")
-    if not fresh.exists() or fresh.stat().st_size < 1_000_000:
+    try:
+        if not fresh.exists() or fresh.stat().st_size < 1_000_000:
+            return False
+    except OSError:
         return False
     script = exe.with_suffix(".update.bat")
+
+    def bat(path: Path) -> str:
+        # В .bat знак % раскрывается даже внутри кавычек.
+        return str(path).replace("%", "%%")
+
     lines = [
         "@echo off",
         "timeout /t 2 >nul",
-        f'move /y "{fresh}" "{exe}" >nul',
-        f'start "" "{exe}"',
+        f'move /y "{bat(fresh)}" "{bat(exe)}" >nul',
+        "if errorlevel 1 (",
+        f'  start "" "{bat(exe)}"',
+        '  del "%~f0"',
+        "  exit /b 1",
+        ")",
+        f'start "" "{bat(exe)}"',
         'del "%~f0"',
     ]
-    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
-    subprocess.Popen(["cmd", "/c", str(script)], creationflags=0x00000008, close_fds=True)
+    try:
+        script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8", newline="")
+        subprocess.Popen(["cmd", "/c", str(script)], creationflags=0x00000008,
+                         close_fds=True)
+    except OSError:
+        # Каталог только для чтения: обновление останется на следующий запуск.
+        return False
     return True

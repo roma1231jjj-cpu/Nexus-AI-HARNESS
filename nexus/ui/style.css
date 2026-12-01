@@ -163,8 +163,9 @@ html, body {
   font-size: 11px;
   font-weight: 600;
 }
+.todo[data-s="pending"] { color: var(--muted); opacity: .72; }
 .todo[data-s="done"] { color: var(--ok); text-decoration: line-through; }
-.todo[data-s="active"] { color: var(--text); }
+.todo[data-s="active"] { color: var(--text); font-weight: 600; }
 .todo[data-s="blocked"] { color: var(--err); }
 
 .side-foot { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--stroke); }

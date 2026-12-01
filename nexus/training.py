@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -25,8 +26,10 @@ DATASET_DIR = TRAIN_DIR / "dataset"
 RUN_LOG = TRAIN_DIR / "run.log"
 RUN_META = TRAIN_DIR / "run.json"
 
-FINETUNE_ROOT = Path(os.environ.get("NEXUS_FINETUNE_ROOT", r"D:\finetune"))
-FINETUNE_PY = FINETUNE_ROOT / ".venv" / "Scripts" / "python.exe"
+_WINDOWS = os.name == "nt"
+_DEFAULT_FINETUNE = r"D:\finetune" if _WINDOWS else str(Path.home() / "finetune")
+FINETUNE_ROOT = Path(os.environ.get("NEXUS_FINETUNE_ROOT", _DEFAULT_FINETUNE))
+FINETUNE_PY = (FINETUNE_ROOT / ".venv" / ("Scripts/python.exe" if _WINDOWS else "bin/python"))
 FINETUNE_SCRIPT = FINETUNE_ROOT / "scripts" / "train_qlora.py"
 
 # ---------------------------------------------------------------- разделы материала
@@ -84,7 +87,7 @@ def _norm_record(raw: Any, category: str, source: str) -> dict[str, Any] | None:
     messages = raw.get("messages")
     if isinstance(messages, list) and messages:
         clean = []
-        for m in messages:
+        for m in messages[:50]:
             if not isinstance(m, dict):
                 continue
             role = str(m.get("role", "")).strip()
@@ -93,21 +96,58 @@ def _norm_record(raw: Any, category: str, source: str) -> dict[str, Any] | None:
                 continue
             if not content.strip():
                 continue
-            clean.append({"role": role, "content": content.strip()})
+            clean.append({"role": role, "content": content.strip()[:MAX_CHARS]})
         if not clean:
             return None
         return {"messages": clean, "meta": {"category": category, "source": source}}
     # одиночный текст: «карточка материала» — заголовок → содержимое
     text = raw.get("text") or raw.get("content")
     if isinstance(text, str) and text.strip():
+        title = raw.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = f"Материал по теме: {category}"
         return {
             "messages": [
-                {"role": "user", "content": raw.get("title") or f"Материал по теме: {category}"},
+                {"role": "user", "content": title.strip()[:500]},
                 {"role": "assistant", "content": text.strip()[:MAX_CHARS]},
             ],
             "meta": {"category": category, "source": source},
         }
     return None
+
+
+def _content_digest(record: dict[str, Any]) -> str:
+    return hashlib.sha1(
+        json.dumps(record.get("messages") or [], ensure_ascii=False).encode()).hexdigest()
+
+
+def _existing_digests(folder: Path) -> set[str]:
+    found: set[str] = set()
+    if not folder.is_dir():
+        return found
+    try:
+        paths = list(folder.glob("*.jsonl"))
+    except OSError:
+        return found
+    for path in paths:
+        try:
+            with path.open(encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (json.JSONDecodeError, RecursionError):
+                        continue
+                    if isinstance(rec, dict):
+                        found.add(_content_digest(rec))
+        except OSError:
+            continue
+    return found
+
+
+_APPEND_LOCK = threading.Lock()
 
 
 def _append(category: str, records: list[dict[str, Any]], source: str) -> int:
@@ -117,69 +157,130 @@ def _append(category: str, records: list[dict[str, Any]], source: str) -> int:
     folder = TRAIN_DIR / category
     folder.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    path = folder / f"{stamp}-{hashlib.md5(str(time.time()).encode()).hexdigest()[:6]}.jsonl"
-    seen, written = set(), 0
-    with path.open("w", encoding="utf-8") as fh:
-        for raw in records:
-            rec = _norm_record(raw, category, source)
-            if rec is None:
-                continue
-            digest = hashlib.sha1(json.dumps(rec, ensure_ascii=False).encode()).hexdigest()
-            if digest in seen:
-                continue
-            seen.add(digest)
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            written += 1
-    if written == 0:
-        path.unlink(missing_ok=True)
+    # Время+поток+pid уникальны даже при параллельных загрузках.
+    unique = hashlib.md5(
+        f"{time.time_ns()}-{os.getpid()}-{threading.get_ident()}".encode()).hexdigest()[:8]
+    path = folder / f"{stamp}-{unique}.jsonl"
+    tmp = path.with_suffix(".tmp")
+    # Сравниваем с уже лежащими материалами, а не только внутри новой пачки:
+    # повторный seed давал по 6 одинаковых записей в каждом разделе.
+    with _APPEND_LOCK:
+        seen, written = _existing_digests(folder), 0
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                for raw in records:
+                    rec = _norm_record(raw, category, source)
+                    if rec is None:
+                        continue
+                    digest = _content_digest(rec)
+                    if digest in seen:
+                        continue
+                    seen.add(digest)
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    written += 1
+            if written:
+                os.replace(tmp, path)
+            else:
+                tmp.unlink(missing_ok=True)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return written
 
 
 def add_text(category: str, name: str, text: str) -> int:
-    text = (text or "").strip()
+    text = str(text or "").strip()
     if not text:
         return 0
-    return _append(category, [{"title": name or "материал", "text": text}], f"upload:{name or 'paste'}")
+    return _append(category, [{"title": str(name or "материал")[:500], "text": text}],
+                   f"upload:{name or 'paste'}")
 
 
 def add_jsonl(category: str, name: str, text: str) -> dict[str, int]:
     """Материал в JSONL: каждая строка — объект с messages (или text)."""
     records, bad = [], 0
-    for line in (text or "").splitlines():
+    for line in str(text or "").splitlines()[:5000]:
         line = line.strip()
         if not line:
             continue
         try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError:
+            rec = json.loads(line)
+        except (json.JSONDecodeError, RecursionError):
+            bad += 1
+            continue
+        if isinstance(rec, dict):
+            records.append(rec)
+        else:
             bad += 1
     written = _append(category, records, f"jsonl:{name or 'upload'}") if records else 0
     return {"written": written, "bad_lines": bad}
 
 
 # ---------------------------------------------------------------- статистика
+_STATS_CACHE: dict[str, tuple[tuple, dict[str, Any]]] = {}
+_STATS_LOCK = threading.Lock()
+
+
+def _category_stats(cat: dict[str, str]) -> dict[str, Any]:
+    folder = TRAIN_DIR / cat["id"]
+    try:
+        paths = sorted(folder.glob("*.jsonl")) if folder.is_dir() else []
+    except OSError:
+        paths = []
+    signature = []
+    updated = 0.0
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+        updated = max(updated, stat.st_mtime)
+    key = tuple(signature)
+    with _STATS_LOCK:
+        cached = _STATS_CACHE.get(cat["id"])
+        if cached and cached[0] == key:
+            return dict(cached[1])
+
+    records = chars = 0
+    for path in paths:
+        try:
+            lines = path.open(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        with lines:
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except (json.JSONDecodeError, RecursionError):
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                records += 1
+                messages = rec.get("messages")
+                if isinstance(messages, list):
+                    for message in messages:
+                        if isinstance(message, dict):
+                            content = message.get("content")
+                            if isinstance(content, str):
+                                chars += len(content)
+    result = {**cat, "records": records, "chars": chars, "files": len(paths),
+              "updated": updated}
+    with _STATS_LOCK:
+        _STATS_CACHE[cat["id"]] = (key, dict(result))
+    return result
+
+
 def stats() -> dict[str, Any]:
     ensure_dirs()
-    out = []
-    total = 0
-    for cat in CATEGORIES:
-        folder = TRAIN_DIR / cat["id"]
-        records = chars = files = 0
-        updated = 0.0
-        if folder.is_dir():
-            for path in folder.glob("*.jsonl"):
-                files += 1
-                updated = max(updated, path.stat().st_mtime)
-                for line in path.open(encoding="utf-8", errors="ignore"):
-                    try:
-                        rec = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    records += 1
-                    chars += sum(len(m.get("content", "")) for m in rec.get("messages", []))
-        total += records
-        out.append({**cat, "records": records, "chars": chars, "files": files,
-                    "updated": updated})
+    out = [_category_stats(cat) for cat in CATEGORIES]
+    total = sum(item["records"] for item in out)
     return {"categories": out, "total_records": total,
             "dataset": _dataset_info(), "run": status()}
 
@@ -188,23 +289,40 @@ def _dataset_info() -> dict[str, Any]:
     info = {}
     for split in ("train", "val"):
         path = DATASET_DIR / f"{split}.jsonl"
-        if path.exists():
+        if not path.exists():
+            info[split] = {"path": str(path), "records": 0, "updated": 0}
+            continue
+        try:
             info[split] = {"path": str(path), "records": _count_lines(path),
                            "updated": path.stat().st_mtime}
-        else:
+        except OSError:
             info[split] = {"path": str(path), "records": 0, "updated": 0}
     return info
 
 
 def _count_lines(path: Path) -> int:
-    with path.open(encoding="utf-8", errors="ignore") as fh:
-        return sum(1 for line in fh if line.strip())
+    try:
+        with path.open(encoding="utf-8", errors="ignore") as fh:
+            return sum(1 for line in fh if line.strip())
+    except OSError:
+        return 0
 
 
 # ---------------------------------------------------------------- сборка датасета
+_COMPOSE_LOCK = threading.Lock()
+
+
 def compose(categories: list[str], val_ratio: float = 0.03) -> dict[str, Any]:
+    # Параллельные сборки иначе перемешивали train/val между собой.
+    with _COMPOSE_LOCK:
+        return _compose(categories, val_ratio)
+
+
+def _compose(categories: list[str], val_ratio: float = 0.03) -> dict[str, Any]:
     ensure_dirs()
-    picked = [c for c in categories if c in CATEGORY_IDS] or list(CATEGORY_IDS)
+    # Пустой выбор не должен молча втягивать личный раздел «Мои данные».
+    picked = ([c for c in categories if c in CATEGORY_IDS]
+              or [c["id"] for c in CATEGORIES if c["id"] != "user"])
     records: list[dict[str, Any]] = []
     per_cat: dict[str, int] = {}
     seen: set[str] = set()
@@ -212,29 +330,63 @@ def compose(categories: list[str], val_ratio: float = 0.03) -> dict[str, Any]:
         folder = TRAIN_DIR / cat
         if not folder.is_dir():
             continue
-        for path in sorted(folder.glob("*.jsonl")):
-            for line in path.open(encoding="utf-8", errors="ignore"):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                digest = hashlib.sha1(json.dumps(rec, ensure_ascii=False).encode()).hexdigest()
-                if digest in seen:
-                    continue
-                seen.add(digest)
-                records.append(rec)
-                per_cat[cat] = per_cat.get(cat, 0) + 1
+        try:
+            paths = sorted(folder.glob("*.jsonl"))
+        except OSError:
+            continue
+        for path in paths:
+            try:
+                lines = path.open(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            with lines:
+                for line in lines:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (json.JSONDecodeError, RecursionError):
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    messages = rec.get("messages")
+                    if not isinstance(messages, list) or not messages:
+                        continue
+                    try:
+                        digest = hashlib.sha1(
+                            json.dumps(rec, ensure_ascii=False).encode()).hexdigest()
+                    except (TypeError, ValueError, RecursionError):
+                        continue
+                    if digest in seen:
+                        continue
+                    seen.add(digest)
+                    records.append(rec)
+                    per_cat[cat] = per_cat.get(cat, 0) + 1
     random.Random(42).shuffle(records)
-    cut = max(1, int(len(records) * val_ratio)) if len(records) >= 34 else 0
+    try:
+        ratio = float(val_ratio)
+        if not math.isfinite(ratio):
+            ratio = 0.03
+    except (TypeError, ValueError):
+        ratio = 0.03
+    ratio = max(0.0, min(0.5, ratio))
+    cut = max(1, int(len(records) * ratio)) if len(records) >= 34 and ratio > 0 else 0
     val, train = records[:cut], records[cut:]
     for split, rows in (("train", train), ("val", val)):
         path = DATASET_DIR / f"{split}.jsonl"
-        with path.open("w", encoding="utf-8") as fh:
-            for rec in rows:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        tmp = path.with_suffix(".tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                for rec in rows:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return {"train": len(train), "val": len(val), "categories": per_cat,
             "train_path": str(DATASET_DIR / "train.jsonl"),
             "val_path": str(DATASET_DIR / "val.jsonl")}
@@ -269,19 +421,25 @@ def _progress() -> tuple[int, int, list[tuple[int, float]], list[float]]:
             try:
                 with path.open("rb") as fh:
                     fh.seek(_PROGRESS["offset"])
-                    raw = fh.read()
-                _PROGRESS["offset"] = size
+                    # Не читаем гигабайты, накопленные между опросами.
+                    raw = fh.read(2_000_000)
+                _PROGRESS["offset"] += len(raw)
             except OSError:
                 return 0, 0, [], []
             text = _PROGRESS["tail"] + raw.decode("utf-8", errors="ignore")
             lines = text.replace("\r", "\n").split("\n")
-            _PROGRESS["tail"] = lines.pop() if lines else ""
+            tail = lines.pop() if lines else ""
+            _PROGRESS["tail"] = tail[-65536:]
             for line in lines:
                 m = TQDM.search(line)
                 if m:
-                    steps, total = int(m.group(1)), int(m.group(2))
+                    try:
+                        steps, total = int(m.group(1)), int(m.group(2))
+                        elapsed = _hms(m.group(3))
+                    except (ValueError, OverflowError):
+                        continue
                     _PROGRESS["total"] = total
-                    _PROGRESS["samples"].append((steps, _hms(m.group(3))))
+                    _PROGRESS["samples"].append((steps, elapsed))
                     _PROGRESS["samples"] = _PROGRESS["samples"][-20:]
                 lm = LOSS.search(line)
                 if lm:
@@ -300,10 +458,30 @@ def _progress() -> tuple[int, int, list[tuple[int, float]], list[float]]:
 def _alive(pid: int) -> bool:
     if not pid:
         return False
+    if not _WINDOWS:
+        try:
+            # Сначала снимаем зомби: иначе kill(pid, 0) считает его живым.
+            reaped, _ = os.waitpid(pid, os.WNOHANG)
+            if reaped == pid:
+                return False
+        except ChildProcessError:
+            pass
+        except OSError:
+            pass
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
     try:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, errors="replace").stdout
-    except OSError:
+                             capture_output=True, text=True, errors="replace",
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
         return False
     # Сравниваем точный PID: подстрока "123" в "1234" больше не считается жизнью.
     for line in out.splitlines():
@@ -317,14 +495,33 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def _num(params: dict[str, Any], key: str, default, lo, hi, cast=int):
+    raw = params.get(key, default)
     try:
-        value = cast(params.get(key, default))
-    except (TypeError, ValueError):
+        if isinstance(raw, bool):
+            raise ValueError
+        value = cast(raw)
+        if cast is float and not math.isfinite(value):
+            value = default
+        if cast is int and isinstance(raw, float) and not raw.is_integer():
+            value = default
+    except (TypeError, ValueError, OverflowError):
         value = default
     return max(lo, min(hi, value))
 
 
+_START_LOCK = threading.Lock()
+
+
 def start(params: dict[str, Any]) -> dict[str, Any]:
+    # Два одновременных POST /start иначе запускали два процесса обучения.
+    with _START_LOCK:
+        return _start(params)
+
+
+def _start(params: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(params, dict):
+        return {"error": "параметры обучения должны быть объектом",
+                "code": "ev.trainBadParam", "vars": {"field": "params"}}
     ensure_dirs()
     if status().get("running"):
         return {"error": "обучение уже идёт", "code": "ev.trainRunning", "vars": {}}
@@ -344,19 +541,33 @@ def start(params: dict[str, Any]) -> dict[str, Any]:
     for key, (cast, lo, hi) in numeric.items():
         if key not in params or params[key] in (None, ""):
             continue
+        raw = params[key]
         try:
-            value = cast(params[key])
-            if isinstance(params[key], bool) or not lo <= value <= hi:
+            value = cast(raw)
+            if (isinstance(raw, bool) or not lo <= value <= hi
+                    or (cast is float and not math.isfinite(value))
+                    or (cast is int and isinstance(raw, float) and not raw.is_integer())):
                 raise ValueError
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return {"error": f"параметр {key}: ожидается число от {lo} до {hi}",
                     "code": "ev.trainBadParam", "vars": {"field": key}}
     for key in ("run_name", "out", "base_model"):
         if key in params and params[key] is not None and not isinstance(params[key], str):
             return {"error": f"параметр {key} должен быть строкой",
                     "code": "ev.trainBadParam", "vars": {"field": key}}
-    categories = params.get("categories") or [c["id"] for c in CATEGORIES]
-    unknown = [c for c in categories if c not in CATEGORY_IDS]
+    raw_categories = params.get("categories")
+    if raw_categories is None:
+        # Пустой/null список не должен молча втягивать личный раздел «Мои данные».
+        categories = [c["id"] for c in CATEGORIES if c["id"] != "user"]
+    else:
+        if len(raw_categories) > len(CATEGORY_IDS):
+            return {"error": "слишком много категорий",
+                    "code": "ev.trainBadCategories", "vars": {}}
+        categories = []
+        for item in raw_categories:
+            if item not in categories:
+                categories.append(item)
+    unknown = [c for c in categories if not isinstance(c, str) or c not in CATEGORY_IDS]
     if unknown:
         return {"error": "неизвестные категории: " + ", ".join(map(str, unknown[:5])),
                 "code": "ev.trainBadCategories", "vars": {"names": ", ".join(map(str, unknown[:5]))}}
@@ -369,7 +580,12 @@ def start(params: dict[str, Any]) -> dict[str, Any]:
     if not NAME_RE.match(name) or ".." in name:
         return {"error": "имя запуска: только буквы, цифры, точка, дефис и подчёркивание",
                 "code": "ev.trainBadName", "vars": {}}
-    out = Path(str(params.get("out") or (FINETUNE_ROOT / "models" / "adapters"))).resolve()
+    try:
+        out = Path(str(params.get("out") or
+                       (FINETUNE_ROOT / "models" / "adapters"))).resolve()
+    except (OSError, ValueError) as exc:
+        return {"error": f"некорректная папка адаптеров: {exc}",
+                "code": "ev.trainBadOut", "vars": {}}
     if not out.is_relative_to(FINETUNE_ROOT.resolve()):
         return {"error": "папка адаптеров должна быть внутри finetune", "code": "ev.trainBadOut", "vars": {}}
     cmd = [
@@ -389,48 +605,125 @@ def start(params: dict[str, Any]) -> dict[str, Any]:
     if params.get("base_model"):
         cmd += ["--model", str(params["base_model"])]
 
-    RUN_LOG.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    log = RUN_LOG.open("w", encoding="utf-8")
+    # Новый лог — новый отсчёт: иначе при быстром старте можно прочитать
+    # хвост со смещения прошлого запуска.
+    with _PROGRESS_LOCK:
+        _PROGRESS.update({"path": str(RUN_LOG), "offset": 0, "tail": "",
+                          "samples": [], "losses": [], "total": 0})
+    log = None
     try:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                cwd=str(FINETUNE_ROOT), env=env,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError as exc:
+        RUN_LOG.parent.mkdir(parents=True, exist_ok=True)
+        log = RUN_LOG.open("w", encoding="utf-8")
+        popen_args: dict[str, Any] = {
+            "stdout": log, "stderr": subprocess.STDOUT,
+            "cwd": str(FINETUNE_ROOT), "env": env,
+        }
+        if _WINDOWS:
+            popen_args["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            popen_args["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_args)
+    except (OSError, ValueError, TypeError) as exc:
         return {"error": f"не удалось запустить обучение: {exc}",
                 "code": "ev.trainStartFailed", "vars": {"error": str(exc)}}
     finally:
-        log.close()
+        if log is not None:
+            log.close()
     meta = {"pid": proc.pid, "run_name": name, "categories": categories,
             "params": params, "started": time.time(), "cmd": cmd,
-            "adapter": str((FINETUNE_ROOT / "models" / "adapters") / name)}
-    RUN_META.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            "out": str(out), "adapter": str(out / name)}
+    tmp = RUN_META.with_suffix(".json.tmp")
+    try:
+        RUN_META.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(meta, ensure_ascii=False, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, RUN_META)
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        # Без meta процесс нельзя остановить из UI — гасим его сразу.
+        try:
+            if _WINDOWS:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=10)
+            else:
+                os.killpg(proc.pid, 15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return {"error": f"не удалось сохранить состояние обучения: {exc}",
+                "code": "ev.trainStartFailed", "vars": {"error": str(exc)}}
     return {"started": True, **meta, "dataset": counts}
 
 
 def stop() -> dict[str, Any]:
+    with _START_LOCK:
+        return _stop()
+
+
+def _stop() -> dict[str, Any]:
     meta = _meta()
-    pid = meta.get("pid")
+    pid = _meta_pid(meta)
     if pid and _alive(pid):
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                       capture_output=True, text=True)
-        return {"stopped": True, "pid": pid}
+        try:
+            if _WINDOWS:
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                               capture_output=True, text=True, timeout=10)
+            else:
+                os.killpg(pid, 15)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        for _ in range(20):
+            if not _alive(pid):
+                return {"stopped": True, "pid": pid}
+            time.sleep(0.1)
+        return {"stopped": False, "pid": pid,
+                "error": f"процесс {pid} не завершился",
+                "code": "ev.trainStopFailed", "vars": {"pid": pid}}
     return {"stopped": False}
 
 
 def _meta() -> dict[str, Any]:
     if RUN_META.exists():
         try:
-            return json.loads(RUN_META.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            data = json.loads(RUN_META.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (ValueError, OSError, RecursionError):
             pass
     return {}
 
 
+def _meta_pid(meta: dict[str, Any]) -> int:
+    raw = meta.get("pid")
+    if isinstance(raw, bool):
+        return 0
+    try:
+        pid = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return pid if 0 < pid <= 2_147_483_647 else 0
+
+
 def status() -> dict[str, Any]:
     meta = _meta()
-    pid = int(meta.get("pid") or 0)
+    pid = _meta_pid(meta)
     steps = total = 0
     loss = None
     per_step = 0.0
@@ -451,11 +744,11 @@ def status() -> dict[str, Any]:
         "pid": pid,
         "steps": steps,
         "total": total,
-        "percent": round(100 * steps / total, 2) if total else 0.0,
+        "percent": round(min(100.0, 100 * steps / total), 2) if total else 0.0,
         "loss": loss,
         "loss_series": last_losses[-120:],
         "per_step_s": round(per_step, 1),
-        "eta_s": int(eta),
+        "eta_s": int(max(0.0, eta)),
         "run_name": meta.get("run_name"),
         "adapter": meta.get("adapter"),
         "started": meta.get("started"),
@@ -464,7 +757,10 @@ def status() -> dict[str, Any]:
 
 
 def _hms(value: str) -> float:
-    parts = [int(p) for p in value.split(":")]
+    try:
+        parts = [int(p) for p in value.split(":")]
+    except (ValueError, OverflowError):
+        return 0.0
     while len(parts) < 3:
         parts.insert(0, 0)
     return parts[0] * 3600 + parts[1] * 60 + parts[2]

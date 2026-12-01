@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -15,12 +16,36 @@ from .config import SESSIONS
 _lock = threading.RLock()
 DEFAULT_TITLE = "Новая сессия"
 ID_RE = re.compile(r"^ses_[0-9a-f]{20}$")
+MAX_SESSION_BYTES = 32 * 1024 * 1024
+MAX_SUMMARY_CACHE = 512
 
 
 class Store:
     def __init__(self, root: Path = SESSIONS) -> None:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
+        self._summary: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+    def _summary_of(self, path: Path, session: dict[str, Any]) -> dict[str, Any]:
+        title = session.get("title") or "Без названия"
+        messages = session.get("messages")
+        session_id = session.get("id")
+        return {
+            "id": session_id if isinstance(session_id, str) else path.stem,
+            "title": str(title)[:200],
+            "auto_title": bool(session.get("auto_title", False)),
+            "updated": session.get("updated", 0),
+            "created": session.get("created", 0),
+            "messages": len(messages) if isinstance(messages, list) else 0,
+        }
+
+    def _cache(self, key: str, value: tuple[int, int, dict[str, Any]]) -> None:
+        # Кэш не должен расти вместе с числом когда-либо увиденных сессий.
+        if key not in self._summary and len(self._summary) >= MAX_SUMMARY_CACHE:
+            oldest = next(iter(self._summary), None)
+            if oldest is not None:
+                self._summary.pop(oldest, None)
+        self._summary[key] = value
 
     # ---------------------------------------------------------------- служебное
     def _path(self, session_id: str) -> Path | None:
@@ -34,66 +59,113 @@ class Store:
         path = self._path(str(session.get("id") or ""))
         if path is None:
             return False
-        if not create and not path.exists():
-            # сессию удалили, пока шёл ход, — не воскрешаем её
-            return False
         tmp = path.with_suffix(".json.tmp")
         with _lock:
-            tmp.write_text(json.dumps(session, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, path)
+            if not create and not path.exists():
+                # сессию удалили, пока шёл ход, — не воскрешаем её
+                return False
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(session, ensure_ascii=False))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+            except Exception:
+                # Битая сессия не должна оставлять .json.tmp навсегда.
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
         return True
 
     # ---------------------------------------------------------------- API
     def list(self) -> list[dict[str, Any]]:
         items = []
-        for path in self.root.glob("*.json"):
-            if not ID_RE.fullmatch(path.stem):
+        try:
+            paths = list(self.root.glob("*.json"))
+        except OSError:
+            paths = []
+        for path in paths:
+            if not ID_RE.fullmatch(path.stem) or path.is_symlink():
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_size > MAX_SESSION_BYTES:
+                continue
+            cached = self._summary.get(str(path))
+            if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                items.append(dict(cached[2]))
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError, RecursionError):
                 continue
-            items.append({
-                "id": data.get("id"),
-                "title": data.get("title") or "Без названия",
-                "auto_title": bool(data.get("auto_title", False)),
-                "updated": data.get("updated", 0),
-                "created": data.get("created", 0),
-                "messages": len(data.get("messages", [])),
-            })
-        items.sort(key=lambda s: s.get("updated", 0), reverse=True)
+            if not isinstance(data, dict):
+                continue
+            summary = self._summary_of(path, data)
+            self._cache(str(path), (stat.st_mtime_ns, stat.st_size, dict(summary)))
+            items.append(summary)
+        def stamp(item: dict[str, Any]) -> float:
+            try:
+                value = float(item.get("updated") or 0)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            return value if math.isfinite(value) else 0.0
+
+        # Повреждённый updated не должен ронять весь список сессий.
+        items.sort(key=stamp, reverse=True)
         return items
 
     def create(self, title: str = "") -> dict[str, Any]:
-        clean = (title or "").strip()
+        clean = " ".join(str(title or "").split())[:200]
         session = protocol.new_session(clean or DEFAULT_TITLE, auto_title=not clean)
         self._write(session, create=True)
         return session
 
     def get(self, session_id: str) -> dict[str, Any] | None:
         path = self._path(session_id)
-        if path is None or not path.exists():
+        if path is None or path.is_symlink() or not path.exists():
             return None
         try:
+            if path.stat().st_size > MAX_SESSION_BYTES:
+                return None
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
     def save(self, session: dict[str, Any]) -> None:
         session["updated"] = protocol.now()
-        self._write(session, create=False)
+        if self._write(session, create=False):
+            path = self._path(str(session.get("id") or ""))
+            if path is not None:
+                try:
+                    stat = path.stat()
+                    self._cache(str(path), (
+                        stat.st_mtime_ns, stat.st_size, self._summary_of(path, session)))
+                except OSError:
+                    pass
 
     def delete(self, session_id: str) -> bool:
         path = self._path(session_id)
-        if path is not None and path.exists():
-            with _lock:
+        if path is None:
+            return False
+        with _lock:
+            try:
                 path.unlink()
-            return True
-        return False
+            except OSError:
+                return False
+        self._summary.pop(str(path), None)
+        return True
 
     def title_from(self, session: dict[str, Any], text: str) -> None:
-        if session.get("title") in ("", DEFAULT_TITLE) and text.strip():
+        text = str(text or "")
+        # Явно заданное имя (auto_title=False), даже равное DEFAULT_TITLE,
+        # не перезаписывается первым сообщением.
+        if session.get("auto_title") is not False and text.strip():
             clean = " ".join(text.strip().split())[:60]
             session["title"] = clean
             session["auto_title"] = False

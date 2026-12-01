@@ -55,7 +55,7 @@ Every element — buttons, fields, modals, scrollbars, text selection, the backg
 - **25 tools** — files, search, terminal, desktop, browser and MCP.
 - **Hooks on events** — `pre_tool`, `post_tool`, `on_error`, `session_start`, `agent_end`: an external command receives JSON on stdin and can block an action (exit code 2).
 - **MCP client** — stdio servers, their tools are registered as `mcp__<server>__<tool>`. `browse` (the owner's real Chrome) is connected but disabled by default.
-- **Training control** — a dashboard card: checkpoints, stop, resume, adapter merge, GGUF export.
+- **Training control** — a dashboard card: choose sections, build `train/val`, start QLoRA in an external environment, watch progress and stop. Resume, adapter merge and GGUF export are not implemented in the harness yet; use the scripts in `D:\finetune` for those.
 - **Self-update** — the daemon compares its copy with `origin` on startup, the ⟳ button pulls changes (`git pull --ff-only`, local edits are never overwritten).
 - **Your own training data** — sections for school subjects, law, code, music and agents, with JSONL and plain text upload right from the UI.
 
@@ -66,8 +66,8 @@ Three builds, all with self-update:
 | Build | File | For whom |
 |---|---|---|
 | **Portable (single exe)** | `Nexus-AI-HARNESS.exe` | run it and work, data lives next to the file |
-| **Portable archive** | `Nexus-AI-HARNESS-1.1.4-portable.zip` | exe + README + LICENSE, unpack anywhere |
-| **Installer** | `Nexus-AI-HARNESS-Setup-1.1.4.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
+| **Portable archive** | `Nexus-AI-HARNESS-1.1.5-portable.zip` | exe + README + LICENSE, unpack anywhere |
+| **Installer** | `Nexus-AI-HARNESS-Setup-1.1.5.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
 
 Ready files: [releases](https://github.com/roma1231jjj-cpu/Nexus-AI-HARNESS/releases).
 
@@ -79,8 +79,8 @@ python packaging/build.py --clean
 
 ```
 dist/portable/Nexus-AI-HARNESS.exe
-dist/archive/Nexus-AI-HARNESS-1.1.4-portable.zip
-dist/setup/Nexus-AI-HARNESS-Setup-1.1.4.exe
+dist/archive/Nexus-AI-HARNESS-1.1.5-portable.zip
+dist/setup/Nexus-AI-HARNESS-Setup-1.1.5.exe
 build/            PyInstaller intermediates
 ```
 
@@ -154,10 +154,10 @@ through a browser extension. It is **off** by default and is enabled in
 ```json
 {
   "pre_tool": [
-    { "name": "guard", "command": "python \"{root}\\data\\hooks\\guard.py\"", "timeout": 10 }
+    { "name": "guard", "command": "{python} --run-hook \"{root}\\data\\hooks\\guard.py\"", "timeout": 10 }
   ],
   "post_tool": [
-    { "name": "audit", "command": "python \"{root}\\data\\hooks\\audit.py\"", "timeout": 10 }
+    { "name": "audit", "command": "{python} --run-hook \"{root}\\data\\hooks\\audit.py\"", "timeout": 10 }
   ]
 }
 ```
@@ -168,7 +168,7 @@ The hook receives on stdin:
 { "event": "pre_tool", "tool": "shell", "args": { "command": "shutdown /s" }, "session": "ses_…" }
 ```
 
-Exit code `2` blocks the action and `stderr` is passed to the model as the reason. `{root}` expands to the project path, so the config stays portable.
+Exit code `2` blocks the action and `stderr` is passed to the model as the reason. `{root}` expands to the project path, `{python}` to the current interpreter (or to the exe with `--run-hook` in a build), so the config stays portable and works without `python` in `PATH`.
 
 ## MCP
 

@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -21,6 +23,8 @@ from typing import Any
 from .version import VERSION
 
 LOG_LIMIT = 4000
+MAX_MCP_TEXT = 100_000
+MAX_MCP_LINE = 8 * 1024 * 1024
 
 
 class McpError(RuntimeError):
@@ -31,12 +35,17 @@ class McpServer:
     def __init__(self, name: str, spec: dict[str, Any], log_dir: Path) -> None:
         self.name = name
         self.spec = spec
-        self.log_path = log_dir / f"mcp-{name}.log"
+        # Имя сервера приходит из конфига: без чистки «../x» писал бы лог
+        # вне data/logs.
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:80] or "server"
+        self.log_path = log_dir / f"mcp-{safe}.log"
         self.proc: subprocess.Popen | None = None
-        self.lines: queue.Queue[str | None] = queue.Queue()
         self.pending: dict[int, queue.Queue] = {}
         self._next_id = 0
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._log_lock = threading.Lock()
+        self._closed = threading.Event()
         self.info: dict[str, Any] = {}
         self.tools: list[dict[str, Any]] = []
         self.error = ""
@@ -44,9 +53,12 @@ class McpServer:
     # ------------------------------------------------------------------ процесс
     def _log(self, text: str) -> None:
         try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.log_path, "a", encoding="utf-8") as fh:
-                fh.write(f"[{time.strftime('%F %T')}] {text[:LOG_LIMIT]}\n")
+            with self._log_lock:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                if self.log_path.exists() and self.log_path.stat().st_size > 1_000_000:
+                    os.replace(self.log_path, self.log_path.with_suffix(".log.1"))
+                with open(self.log_path, "a", encoding="utf-8") as fh:
+                    fh.write(f"[{time.strftime('%F %T')}] {text[:LOG_LIMIT]}\n")
         except OSError:
             pass
 
@@ -59,102 +71,234 @@ class McpServer:
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (self.spec.get("env") or {}).items()})
         env.setdefault("PYTHONIOENCODING", "utf-8")
-        self.proc = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
-            cwd=self.spec.get("cwd") or None,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        threading.Thread(target=self._read_stdout, daemon=True, name=f"mcp-{self.name}-out").start()
-        threading.Thread(target=self._read_stderr, daemon=True, name=f"mcp-{self.name}-err").start()
-        result = self.request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "nexus-harness", "version": VERSION},
-        }, timeout=30)
-        self.info = result or {}
-        self._notify("notifications/initialized", {})
-        listing = self.request("tools/list", {}, timeout=30) or {}
-        self.tools = listing.get("tools") or []
+        popen_args: dict[str, Any] = {
+            "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+            "text": True, "encoding": "utf-8", "errors": "replace", "bufsize": 1, "env": env,
+            "cwd": self.spec.get("cwd") or None,
+        }
+        if os.name == "nt":
+            popen_args["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            # Своя группа: при остановке гасим и дочерние процессы сервера.
+            popen_args["start_new_session"] = True
+        self._closed.clear()
+        try:
+            self.proc = subprocess.Popen(command, **popen_args)
+            threading.Thread(target=self._read_stdout, daemon=True,
+                             name=f"mcp-{self.name}-out").start()
+            threading.Thread(target=self._read_stderr, daemon=True,
+                             name=f"mcp-{self.name}-err").start()
+            result = self.request("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "nexus-harness", "version": VERSION},
+            }, timeout=30)
+            self.info = result if isinstance(result, dict) else {}
+            self._notify("notifications/initialized", {})
+            listing = self.request("tools/list", {}, timeout=30)
+            found = listing.get("tools") if isinstance(listing, dict) else None
+            self.tools = [item for item in found if isinstance(item, dict)][:256] if isinstance(
+                found, list) else []
+        except BaseException:
+            self.close()
+            raise
         self._log(f"подключён: {self.info.get('serverInfo', {}).get('name', '?')}, "
                   f"инструментов {len(self.tools)}")
 
+    def _fail_pending(self) -> None:
+        with self._lock:
+            boxes = list(self.pending.values())
+        for box in boxes:
+            box.put(None)
+
     def _read_stdout(self) -> None:
-        assert self.proc and self.proc.stdout
-        for line in self.proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            self.lines.put(line)
-        self.lines.put(None)
+        proc = self.proc
+        if not proc or not proc.stdout:
+            return
+        try:
+            # readline с ограничением не даёт серверу прислать гигантскую
+            # строку и съесть память демона.
+            proc.stdout.readline(0)
+        except (OSError, ValueError):
+            return
+        try:
+            while True:
+                line = proc.stdout.readline(MAX_MCP_LINE + 1)
+                if not line:
+                    break
+                if len(line) > MAX_MCP_LINE:
+                    self._log(f"слишком длинная строка от сервера (> {MAX_MCP_LINE} байт)")
+                    # Дочитываем хвост, иначе следующий readline начнёт с середины.
+                    while line and not line.endswith("\n"):
+                        line = proc.stdout.readline(65536)
+                    continue
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except (json.JSONDecodeError, RecursionError):
+                    self._log(f"мусор в потоке: {line[:200]}")
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                request_id = data.get("id")
+                try:
+                    with self._lock:
+                        box = self.pending.get(request_id)
+                except TypeError:
+                    self._log(f"некорректный id: {str(request_id)[:120]}")
+                    continue
+                if box is not None:
+                    box.put(data)
+                elif request_id is None:
+                    # Уведомления сервера не относятся к конкретному запросу.
+                    if data.get("method"):
+                        self._log(f"уведомление: {str(data.get('method'))[:120]}")
+                else:
+                    self._log(f"посторонний id: {request_id}")
+        except (OSError, ValueError):
+            pass
+        self._closed.set()
+        self._fail_pending()
 
     def _read_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        for line in self.proc.stderr:
-            if line.strip():
-                self._log(line.strip())
+        proc = self.proc
+        if not proc or not proc.stderr:
+            return
+        try:
+            while True:
+                line = proc.stderr.readline(1_048_577)
+                if not line:
+                    break
+                if len(line) > 1_048_576:
+                    self._log("слишком длинная строка stderr от сервера")
+                    while line and not line.endswith("\n"):
+                        line = proc.stderr.readline(65536)
+                    continue
+                if line.strip():
+                    self._log(line.strip())
+        except (OSError, ValueError):
+            pass
 
     # ------------------------------------------------------------------ обмен
     def _send(self, payload: dict[str, Any]) -> None:
-        if not self.proc or not self.proc.stdin:
-            raise McpError("сервер не запущен")
-        with self._lock:
-            self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            self.proc.stdin.flush()
+        # Блокирующая запись в stdin не должна держать _lock: иначе поток
+        # чтения ответов не сможет разобрать ответ и обе стороны зависнут.
+        try:
+            data = json.dumps(payload, ensure_ascii=False) + "\n"
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise McpError(f"{self.name}: запрос не сериализован") from exc
+        with self._write_lock:
+            with self._lock:
+                proc = self.proc
+            if not proc or not proc.stdin:
+                raise McpError("сервер не запущен")
+            try:
+                proc.stdin.write(data)
+                proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise McpError(f"{self.name}: канал закрыт") from exc
 
     def _notify(self, method: str, params: dict[str, Any]) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def request(self, method: str, params: dict[str, Any], timeout: float = 60) -> Any:
+    def request(self, method: str, params: dict[str, Any], timeout: float = 60,
+                stop: threading.Event | None = None) -> Any:
+        box: queue.Queue = queue.Queue()
         with self._lock:
             self._next_id += 1
             request_id = self._next_id
-        box: queue.Queue = queue.Queue()
-        self.pending[request_id] = box
+            self.pending[request_id] = box
         try:
             self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
             deadline = time.time() + timeout
             while time.time() < deadline:
+                if stop is not None and stop.is_set():
+                    raise McpError(f"{self.name}: остановлено пользователем")
                 wait = max(0.05, min(0.5, deadline - time.time()))
                 try:
-                    line = self.lines.get(timeout=wait)
+                    data = box.get(timeout=wait)
                 except queue.Empty:
+                    if self._closed.is_set():
+                        raise McpError(f"{self.name}: процесс закрыл поток") from None
                     continue
-                if line is None:
+                if data is None:
                     raise McpError(f"{self.name}: процесс закрыл поток")
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    self._log(f"мусор в потоке: {line[:200]}")
-                    continue
-                if data.get("id") != request_id:
-                    self._log(f"постороннее сообщение: {line[:300]}")
-                    continue
                 if "error" in data:
                     err = data["error"]
-                    raise McpError(f"{self.name}: {err.get('message') or err}")
+                    message = err.get("message") if isinstance(err, dict) else err
+                    raise McpError(f"{self.name}: {message or err}")
                 return data.get("result")
             raise McpError(f"{self.name}: таймаут {method}")
         finally:
             self.pending.pop(request_id, None)
 
-    def call(self, tool: str, arguments: dict[str, Any], timeout: float = 120) -> str:
-        result = self.request("tools/call", {"name": tool, "arguments": arguments}, timeout=timeout)
+    def call(self, tool: str, arguments: dict[str, Any], timeout: float = 120,
+             stop: threading.Event | None = None) -> str:
+        result = self.request("tools/call", {"name": tool, "arguments": arguments},
+                              timeout=timeout, stop=stop)
         if isinstance(result, dict) and result.get("isError"):
             self._log(f"{tool} вернул isError")
-        return _flatten(result)
+            # isError должен стать ok=false, иначе UI/модель считают
+            # неудачный вызов успешным.
+            raise McpError(_limit_text(_flatten(result)) or f"{tool}: isError")
+        return _limit_text(_flatten(result))
 
     def close(self) -> None:
-        if not self.proc:
+        proc, self.proc = self.proc, None
+        if not proc:
             return
+        self._closed.set()
+        self._fail_pending()
         try:
-            self.proc.terminate()
-            self.proc.wait(timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
+            if proc.stdin:
+                proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=10)
+            else:
+                os.killpg(proc.pid, 15)
+        except (OSError, subprocess.SubprocessError):
             try:
-                self.proc.kill()
+                proc.terminate()
             except OSError:
                 pass
+        if os.name == "nt" and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                if os.name != "nt":
+                    os.killpg(proc.pid, 9)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except (OSError, ValueError):
+                pass
+        self._fail_pending()
+
+
+def _limit_text(text: str) -> str:
+    if len(text) <= MAX_MCP_TEXT:
+        return text
+    return text[:MAX_MCP_TEXT] + "\n… [вывод MCP обрезан]"
 
 
 def _flatten(result: Any) -> str:
@@ -188,7 +332,8 @@ class McpHub:
     """Держит все серверы из конфига и регистрирует их инструменты в tools.TOOLS."""
 
     def __init__(self, cfg: dict[str, Any], log_dir: Path) -> None:
-        self.specs = (cfg or {}).get("servers") or {}
+        specs = (cfg or {}).get("servers") if isinstance(cfg, dict) else None
+        self.specs = specs if isinstance(specs, dict) else {}
         self.log_dir = log_dir
         self.servers: dict[str, McpServer] = {}
         self.registered: list[str] = []
@@ -217,21 +362,33 @@ class McpHub:
                 tool_name = str(tool.get("name") or "").strip()
                 if not tool_name:
                     continue
-                exposed = f"{prefix}__{name}__{tool_name}".replace("-", "_")
-                schema = tool.get("inputSchema") or {"type": "object", "properties": {}}
+                # Имена функций провайдера ограничены [A-Za-z0-9_-] и длиной
+                # 64; точки/слэши из MCP иначе ломали запрос к модели.
+                original = f"{prefix}__{name}__{tool_name}"
+                exposed = re.sub(r"[^A-Za-z0-9_-]", "_", original)
+                if len(exposed) > 64 or exposed in tools_module.TOOLS:
+                    # sanitize мог склеить два разных имени (a.b / a_b).
+                    exposed = exposed[:55] + "_" + hashlib.md5(
+                        original.encode("utf-8")).hexdigest()[:8]
+                schema = tool.get("inputSchema")
+                if not isinstance(schema, dict):
+                    schema = {"type": "object", "properties": {}}
                 description = str(tool.get("description") or f"{name}: {tool_name}")[:600]
 
                 def runner(ctx: Any, _server: McpServer = server, _tool: str = tool_name,
                            **kwargs: Any) -> str:
-                    return _server.call(_tool, kwargs)
+                    return _server.call(_tool, kwargs, stop=getattr(ctx, "stop", None))
 
                 tools_module.register(exposed, risk, description, schema, runner)
                 self.registered.append(exposed)
         return self.registered
 
     def close(self) -> None:
-        for server in self.servers.values():
-            server.close()
+        for server in list(self.servers.values()):
+            try:
+                server.close()
+            except Exception:  # noqa: BLE001
+                pass
         self.servers.clear()
 
     def summary(self) -> dict[str, Any]:

@@ -2,7 +2,21 @@
 
 const $ = (id) => document.getElementById(id);
 const NOSTREAM = new URLSearchParams(location.search).has("nostream");
+const TOKEN = (document.querySelector('meta[name="nexus-token"]') || {}).content || "";
 const MODE_HINT = { plan: "hintPlanOnly", act: "hintAct", full: "hintFull" };
+const MAX_UPLOAD_FILE = 8 * 1024 * 1024;
+const MAX_UPLOAD_TOTAL = 20 * 1024 * 1024;
+
+function readSelectedCats() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("nexus-cats") || "[]");
+    if (!Array.isArray(raw)) return new Set();
+    return new Set(raw.filter((item) => typeof item === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
 const state = {
   cfg: null,
   personas: [],
@@ -13,12 +27,13 @@ const state = {
   training: null,
   run: null,
   version: "",
-  selectedCats: new Set(JSON.parse(localStorage.getItem("nexus-cats") || "[]")),
+  selectedCats: readSelectedCats(),
   runTimer: null,
   sse: null,
   sseTries: 0,
   resyncTimer: null,
   watchTimer: null,
+  nostreamTimer: null,
   pollFails: 0,
   pending: null,
   busy: false,
@@ -94,9 +109,11 @@ async function guard(fn) {
 }
 
 async function api(path, body, method) {
+  const headers = { "X-Nexus-Token": TOKEN };
+  if (body) headers["Content-Type"] = "application/json";
   const res = await fetch(path, {
     method: method || (body ? "POST" : "GET"),
-    headers: body ? { "Content-Type": "application/json" } : {},
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   let data = {};
@@ -151,7 +168,9 @@ function renderModes() {
 function renderProvider() {
   const sel = $("provider");
   sel.innerHTML = "";
-  Object.entries(state.cfg.providers).forEach(([id, conf]) => {
+  const providers = state.cfg && state.cfg.providers && typeof state.cfg.providers === "object"
+    ? state.cfg.providers : {};
+  Object.entries(providers).forEach(([id, conf]) => {
     const opt = document.createElement("option");
     opt.value = id;
     opt.textContent = providerLabel(id, conf);
@@ -188,7 +207,7 @@ function renderProvider() {
 function renderModels() {
   const list = $("modelList");
   list.innerHTML = "";
-  state.models.forEach((m) => {
+  (Array.isArray(state.models) ? state.models : []).forEach((m) => {
     const opt = document.createElement("option");
     opt.value = m;
     list.appendChild(opt);
@@ -219,14 +238,14 @@ function renderHint() {
 function renderSessions() {
   const box = $("sessions");
   box.innerHTML = "";
-  (state.sessions || []).forEach((s) => {
+  (Array.isArray(state.sessions) ? state.sessions : []).forEach((s) => {
     const row = document.createElement("div");
     row.className = "session" + (state.session && state.session.id === s.id ? " active" : "");
     row.setAttribute("role", "button");
     row.tabIndex = 0;
     const plain = s.auto_title || s.title === "Новая сессия" || s.title === "New chat";
     row.textContent = plain ? t("newChat") : s.title;
-    row.title = t("messagesCount", { n: s.messages });
+    row.title = messagesText(s.messages);
     row.onclick = () => guard(() => openSession(s.id));
     row.onkeydown = (ev) => activateOnKey(ev, () => guard(() => openSession(s.id)));
     box.appendChild(row);
@@ -237,13 +256,14 @@ function renderTodos(todos) {
   const box = $("todos");
   const label = $("todoLabel");
   box.innerHTML = "";
-  const items = todos || [];
+  const items = Array.isArray(todos) ? todos : [];
   label.hidden = items.length === 0;
   items.forEach((todo) => {
+    if (!todo || typeof todo !== "object") return;
     const row = document.createElement("div");
     row.className = "todo";
-    row.dataset.s = todo.status;
-    row.textContent = (todo.status === "done" ? "✓ " : todo.status === "active" ? "▸ " : "· ") + todo.text;
+    row.dataset.s = String(todo.status || "");
+    row.textContent = (todo.status === "done" ? "✓ " : todo.status === "active" ? "▸ " : "· ") + String(todo.text || "");
     box.appendChild(row);
   });
   if (!items.length) return;
@@ -293,8 +313,11 @@ function toolCard(part, result) {
 
 function renderMessages() {
   const stream = $("stream");
+  const stick = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120;
   stream.innerHTML = "";
-  if (!state.session || !state.session.messages.length) {
+  const messages = state.session && Array.isArray(state.session.messages)
+    ? state.session.messages : [];
+  if (!messages.length) {
     stream.innerHTML = `<div class="empty">
       <b>Nexus-Harness</b> ${esc(t("emptyTitle"))}<br>
       ${esc(t("emptyLine1"))}<br>
@@ -304,21 +327,24 @@ function renderMessages() {
   }
   // результаты инструментов вкладываем в карточку вызова, отдельные строки не рисуем
   const results = {};
-  state.session.messages.forEach((m) => {
-    if (m.role !== "tool") return;
-    (m.parts || []).forEach((p) => { if (p.type === "tool_result") results[p.call_id] = p; });
+  messages.forEach((m) => {
+    if (!m || m.role !== "tool") return;
+    (Array.isArray(m.parts) ? m.parts : []).forEach((p) => {
+      if (p && p.type === "tool_result") results[p.call_id] = p;
+    });
   });
-  state.session.messages.forEach((msg) => {
-    if (msg.role === "tool") return;
+  messages.forEach((msg) => {
+    if (!msg || typeof msg !== "object" || msg.role === "tool") return;
     stream.appendChild(messageNode(msg, results));
   });
-  scrollDown();
+  if (stick) scrollDown(true);
 }
 
 function messageNode(msg, results) {
   results = results || {};
   const wrap = document.createElement("div");
   wrap.className = "msg " + msg.role;
+  if (msg.id) wrap.dataset.msgId = msg.id;
   const avatar = document.createElement("div");
   avatar.className = "avatar";
   avatar.textContent = msg.role === "user" ? t("avatarMe") : msg.role === "tool" ? "⚙" : "N";
@@ -327,16 +353,17 @@ function messageNode(msg, results) {
   const bubble = document.createElement("div");
   bubble.className = "bubble";
 
-  const parts = msg.parts || [];
-  parts.filter((p) => p.type === "text").forEach((part) => {
+  const parts = Array.isArray(msg.parts) ? msg.parts : [];
+  parts.filter((p) => p && p.type === "text").forEach((part) => {
     const holder = document.createElement("div");
+    holder.className = "md-text";
     holder.innerHTML = md(part.text);
     bubble.appendChild(holder);
   });
-  parts.filter((p) => p.type === "tool_call").forEach((call) => {
+  parts.filter((p) => p && p.type === "tool_call").forEach((call) => {
     bubble.appendChild(toolCard(call, results[call.id] || null));
   });
-  parts.filter((p) => p.type === "error").forEach((err) => {
+  parts.filter((p) => p && p.type === "error").forEach((err) => {
     const div = document.createElement("div");
     div.className = "pill warn";
     div.textContent = evText(err);
@@ -348,17 +375,22 @@ function messageNode(msg, results) {
   return wrap;
 }
 
-const scrollDown = () => {
+const scrollDown = (force) => {
   const stream = $("stream");
-  stream.scrollTop = stream.scrollHeight;
+  if (force || stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120) {
+    stream.scrollTop = stream.scrollHeight;
+  }
 };
 
 /* ------------------------------------------------------------------ сессии */
 async function openSession(id) {
   const session = await api(`/api/sessions/${id}`);
+  if (!session || typeof session !== "object") throw new Error(t("actionFailed", { e: "bad session" }));
   state.session = session;
-  state.session.messages = session.messages || [];
-  state.session.todos = session.todos || [];
+  session.messages = Array.isArray(session.messages) ? session.messages : [];
+  session.todos = Array.isArray(session.todos) ? session.todos : [];
+  state.session.messages = session.messages;
+  state.session.todos = session.todos;
   state.cfg.mode = session.mode || state.cfg.mode;
   renderModes();
   renderHint();
@@ -367,6 +399,7 @@ async function openSession(id) {
   renderMessages();
   connectSse(id);
   setBusy(!!session.running);
+  if (session.running) pollNoStream(id);
   clearNotify();
 }
 
@@ -377,7 +410,7 @@ function connectSse(id) {
     state.sse.onopen = null;
     state.sse.close();
   }
-  const sse = new EventSource(`/api/sessions/${id}/events`);
+  const sse = new EventSource(`/api/sessions/${id}/events?token=${encodeURIComponent(TOKEN)}`);
   sse.onopen = () => {
     state.sseTries = 0;
     clearNotify();
@@ -408,14 +441,35 @@ function scheduleResync(id) {
 async function resync(id) {
   if (!state.session || state.session.id !== id) return;
   const session = await api(`/api/sessions/${id}`);
-  state.session.messages = session.messages || [];
-  state.session.todos = session.todos || [];
+  if (!session || typeof session !== "object") return;
+  state.session.messages = Array.isArray(session.messages) ? session.messages : [];
+  state.session.todos = Array.isArray(session.todos) ? session.todos : [];
   state.session.running = !!session.running;
   renderMessages();
   renderTodos(state.session.todos);
   setBusy(!!session.running);
   connectSse(id);
   if (!session.running) clearNotify();
+}
+
+function stopNoStreamPoll() {
+  clearTimeout(state.nostreamTimer);
+  state.nostreamTimer = null;
+}
+
+// ?nostream=1 — аварийный режим без SSE. Без опроса интерфейс навсегда
+// оставался бы с индикатором «отправлено» и не увидел бы ответ.
+function pollNoStream(id) {
+  if (!NOSTREAM) return;
+  stopNoStreamPoll();
+  const tick = async () => {
+    if (!state.session || state.session.id !== id) return;
+    await guard(() => resync(id));
+    if (state.busy && state.session && state.session.id === id) {
+      state.nostreamTimer = setTimeout(tick, 2000);
+    }
+  };
+  state.nostreamTimer = setTimeout(tick, 700);
 }
 
 function armBusyWatch() {
@@ -429,6 +483,7 @@ function armBusyWatch() {
 
 function pushError(part) {
   if (!state.session) return;
+  if (!Array.isArray(state.session.messages)) state.session.messages = [];
   state.session.messages.push({
     id: "err_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     role: "assistant",
@@ -438,51 +493,67 @@ function pushError(part) {
 }
 
 function handleEvent(ev) {
-  if (!state.session) return;
+  if (!state.session || !ev || typeof ev !== "object") return;
   switch (ev.type) {
     case "message": {
-      state.session.messages.push(ev.message);
+      if (!Array.isArray(state.session.messages)) state.session.messages = [];
+      if (ev.message && typeof ev.message === "object"
+          && !state.session.messages.some((m) => m && m.id === ev.message.id)) {
+        state.session.messages.push(ev.message);
+      }
       renderMessages();
       break;
     }
     case "delta": {
-      let msg = state.session.messages.find((m) => m.id === ev.message_id);
+      if (!Array.isArray(state.session.messages)) state.session.messages = [];
+      let msg = state.session.messages.find((m) => m && m.id === ev.message_id);
       if (!msg) {
         msg = { id: ev.message_id, role: "assistant", parts: [{ type: "text", text: "" }] };
         state.session.messages.push(msg);
       }
-      const part = msg.parts.find((p) => p.type === "text");
+      if (!Array.isArray(msg.parts)) msg.parts = [];
+      const part = msg.parts.find((p) => p && p.type === "text");
       if (part) part.text += ev.text;
       else msg.parts.unshift({ type: "text", text: ev.text });
-      const node = document.getElementById("tmp-assistant");
-      if (node) node.replaceWith(messageNode(msg));
+      // Дописываем только текст, не перерисовывая всю ленту: иначе каждый
+      // токен пересобирал все карточки и ломал позицию прокрутки.
+      const node = msg.id
+        ? document.querySelector(`.msg[data-msg-id="${String(msg.id).replace(/"/g, '\\"')}"]`)
+        : null;
+      const holder = node && node.querySelector(".md-text");
+      if (holder) holder.innerHTML = md(part.text);
       else renderMessages();
       scrollDown();
       break;
     }
     case "tool_call": {
-      let msg = state.session.messages.find((m) => m.id === ev.message_id);
+      if (!ev.part || typeof ev.part !== "object") break;
+      if (!Array.isArray(state.session.messages)) state.session.messages = [];
+      let msg = state.session.messages.find((m) => m && m.id === ev.message_id);
       if (!msg) {
         msg = { id: ev.message_id, role: "assistant", parts: [] };
         state.session.messages.push(msg);
       }
-      if (!msg.parts.some((p) => p.type === "tool_call" && p.id === ev.part.id)) msg.parts.push(ev.part);
+      if (!Array.isArray(msg.parts)) msg.parts = [];
+      if (!msg.parts.some((p) => p && p.type === "tool_call" && p.id === ev.part.id)) msg.parts.push(ev.part);
       renderMessages();
       break;
     }
     case "tool_result": {
+      if (!ev.part || typeof ev.part !== "object") break;
+      if (!Array.isArray(state.session.messages)) state.session.messages = [];
       const msg = { id: "tool_" + ev.part.call_id, role: "tool", parts: [ev.part] };
       state.session.messages.push(msg);
       renderMessages();
       break;
     }
     case "approval": {
-      showApproval(ev);
+      if (ev.call_id) showApproval(ev);
       break;
     }
     case "todos": {
-      state.session.todos = ev.todos;
-      renderTodos(ev.todos);
+      state.session.todos = Array.isArray(ev.todos) ? ev.todos : [];
+      renderTodos(state.session.todos);
       break;
     }
     case "error": {
@@ -496,7 +567,10 @@ function handleEvent(ev) {
     case "done": {
       setBusy(false);
       hideApproval();
-      guard(() => refreshSessions());
+      // Перечитываем сессию: сервер мог отбросить частичный tool_call
+      // (обрыв стрима) или дописать синтетические tool-результаты.
+      if (state.session) guard(() => resync(state.session.id));
+      else guard(() => refreshSessions());
       break;
     }
   }
@@ -505,7 +579,7 @@ function handleEvent(ev) {
 
 async function refreshSessions() {
   const data = await api("/api/sessions");
-  state.sessions = data.sessions || [];
+  state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
   renderSessions();
 }
 
@@ -587,6 +661,7 @@ async function send() {
     setBusy(true);
     try {
       await api(`/api/sessions/${sessionId}/message`, { text, mode: state.cfg.mode });
+      pollNoStream(sessionId);
     } catch (err) {
       setBusy(false);
       pushError({ text: t("sendFailed", { e: err.message }) });
@@ -642,7 +717,8 @@ function renderTraining() {
 function renderCats() {
   const box = $("cats");
   box.innerHTML = "";
-  const cats = (state.training && state.training.categories) || [];
+  const cats = state.training && Array.isArray(state.training.categories)
+    ? state.training.categories : [];
   if (!cats.length) {
     const empty = document.createElement("div");
     empty.className = "empty cats-empty";
@@ -728,8 +804,10 @@ async function addMaterial() {
 
 async function trainParams() {
   const sel = [...state.selectedCats];
+  const allCats = state.training && Array.isArray(state.training.categories)
+    ? state.training.categories : [];
   return {
-    categories: sel.length ? sel : (state.training.categories || []).map((c) => c.id),
+    categories: sel.length ? sel : allCats.map((c) => c.id),
     base_model: $("pBase").value.trim(),
     epochs: Number($("pEpochs").value) || 1,
     seq: Number($("pSeq").value) || 768,
@@ -821,7 +899,15 @@ async function pollRun() {
     state.run = status;
     renderRun();
   }
-  state.runTimer = setTimeout(pollRun, status && status.running ? 4000 : 15000);
+  // Пока обучение идёт — опрашиваем часто; после завершения прекращаем,
+  // иначе вкладка вечно дёргает /api/training/status.
+  if (status && status.running) {
+    state.runTimer = setTimeout(pollRun, 4000);
+  } else if (!status && state.pollFails < 3) {
+    state.runTimer = setTimeout(pollRun, 15000);
+  } else {
+    state.runTimer = null;
+  }
 }
 
 function renderRun() {
@@ -856,7 +942,14 @@ $("fileInput").onchange = (ev) => {
     let accepted = 0;
     let bad = 0;
     let rejected = 0;
+    let total = 0;
     for (const file of files) {
+      if (file.size > MAX_UPLOAD_FILE || total + file.size > MAX_UPLOAD_TOTAL) {
+        rejected += 1;
+        notify(t("fileTooLarge", { name: file.name, mb: Math.round(MAX_UPLOAD_FILE / 1048576) }), true);
+        continue;
+      }
+      total += file.size;
       try {
         const text = await file.text();
         const isJsonl = /\.jsonl?$/i.test(file.name);
@@ -896,6 +989,7 @@ $("input").addEventListener("input", () => {
 });
 
 $("newSession").onclick = () => guard(async () => {
+  stopNoStreamPoll();
   const session = await api("/api/sessions", {});
   state.session = session;
   state.session.messages = [];
@@ -1020,7 +1114,7 @@ window.addEventListener("unhandledrejection", (ev) => {
   };
   const refreshState = async () => {
     try {
-      const data = await (await fetch("/api/state")).json();
+      const data = await api("/api/state");
       behind = (data.update && data.update.behind) || 0;
       paint();
     } catch (e) { /* тихо */ }
@@ -1029,8 +1123,7 @@ window.addEventListener("unhandledrejection", (ev) => {
     if (!confirm(t("updateConfirm"))) return;
     btn.textContent = "…";
     try {
-      const r = await fetch("/api/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      const data = await r.json();
+      const data = await api("/api/update", {});
       if (!data.ok) notify(t("updateFailed", { r: codeText(data, "reason") || data.output || t("unknownReason") }), true);
       else notify(codeText(data, "output") || t("updateDone"));
     } catch (e) {

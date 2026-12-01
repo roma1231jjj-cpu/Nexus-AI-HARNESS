@@ -148,40 +148,56 @@ def cursor() -> tuple[int, int]:
 
 def click(x: int | None = None, y: int | None = None, button: str = "left",
           clicks: int = 1) -> dict[str, Any]:
-    if x is not None and y is not None:
-        move(x, y)
-    down, up = {
+    buttons = {
         "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         "right": (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
         "middle": (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-    }.get(button, (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
-    for _ in range(max(1, clicks)):
+    }
+    if button not in buttons:
+        return {"error": f"неизвестная кнопка: {button}"}
+    try:
+        count = int(clicks)
+    except (TypeError, ValueError, OverflowError):
+        count = 1
+    count = max(1, min(10, count))
+    if x is not None and y is not None:
+        move(x, y)
+    down, up = buttons[button]
+    for _ in range(count):
         _send(_mouse(down), _mouse(up))
         time.sleep(0.05)
-    return {"cursor": cursor(), "button": button, "clicks": clicks}
+    return {"cursor": cursor(), "button": button, "clicks": count}
 
 
 def drag(x1: int, y1: int, x2: int, y2: int) -> dict[str, Any]:
     move(x1, y1)
     _send(_mouse(MOUSEEVENTF_LEFTDOWN))
-    time.sleep(0.05)
-    move(x2, y2, steps=14)
-    time.sleep(0.05)
-    _send(_mouse(MOUSEEVENTF_LEFTUP))
+    try:
+        time.sleep(0.05)
+        move(x2, y2, steps=14)
+        time.sleep(0.05)
+    finally:
+        # Кнопка не должна остаться зажатой, если move упал.
+        _send(_mouse(MOUSEEVENTF_LEFTUP))
     return {"from": [x1, y1], "to": [x2, y2]}
 
 
 def scroll(amount: int, x: int | None = None, y: int | None = None) -> dict[str, Any]:
+    try:
+        amount = int(amount)
+    except (TypeError, ValueError, OverflowError):
+        return {"error": f"некорректная величина прокрутки: {amount!r}"}
     if x is not None and y is not None:
         move(x, y)
-    _send(_mouse(MOUSEEVENTF_WHEEL, data=int(amount)))
+    amount = max(-10000, min(10000, amount))
+    _send(_mouse(MOUSEEVENTF_WHEEL, data=amount))
     return {"scroll": amount}
 
 
 # ------------------------------------------------------------------ клавиатура
 def type_text(text: str) -> dict[str, Any]:
     typed = 0
-    for ch in text:
+    for ch in str(text)[:8000]:
         if ch == "\n":
             press("enter")
             typed += 1
@@ -202,9 +218,11 @@ def type_text(text: str) -> dict[str, Any]:
 
 
 def press(combo: str) -> dict[str, Any]:
-    parts = [p.strip().lower() for p in combo.replace("+", " ").split() if p.strip()]
+    parts = [p.strip().lower() for p in str(combo).replace("+", " ").split() if p.strip()]
     if not parts:
         return {"error": "пустая комбинация"}
+    if len(parts) > 16:
+        return {"error": "слишком много клавиш в комбинации"}
     unknown = [p for p in parts if p not in VK]
     if unknown:
         # Раньше неизвестная клавиша молча выбрасывалась: ctrl+c нажимал

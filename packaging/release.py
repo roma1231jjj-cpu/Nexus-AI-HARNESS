@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -57,7 +58,30 @@ def api(method: str, url: str, payload=None, raw: bytes | None = None,
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", default=f"v{VERSION}")
+    parser.add_argument("--allow-dirty", action="store_true",
+                        help="разрешить релиз с незакоммиченными правками")
     args = parser.parse_args()
+    if not re.fullmatch(r"v?[0-9A-Za-z][0-9A-Za-z._-]{0,127}", args.tag):
+        print("некорректный тег: разрешены буквы, цифры, точка, дефис и подчёркивание")
+        return 2
+    if args.tag.lstrip("vV") != VERSION:
+        print(f"тег {args.tag} не совпадает с версией {VERSION}: сначала обнови version.py")
+        return 2
+
+    if not args.allow_dirty:
+        try:
+            status = subprocess.run(
+                ["git", "status", "--porcelain", "--untracked-files=normal"],
+                cwd=str(ROOT), capture_output=True, text=True, check=False, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("git status не выполнился:", exc)
+            return 2
+        if status.stdout.strip():
+            print("в репозитории есть незакоммиченные правки:")
+            print(status.stdout.strip()[:2000])
+            print("закоммить их или повтори с --allow-dirty")
+            return 2
+
     auth = token()
     if not auth:
         print("нет доступа: задай GITHUB_TOKEN или войди в git credential helper")
@@ -77,16 +101,21 @@ def main() -> int:
 
     print("публикую ветку и тег…")
     subprocess.run(["git", "tag", "-f", args.tag, "-m", f"Nexus-AI-HARNESS {VERSION}"],
-                   cwd=str(ROOT))
+                   cwd=str(ROOT), check=True)
     # ветка обновлений — main: master в репозитории нет, пуш туда создавал
     # сиротскую ветку, и автообновление не видело новых версий
-    subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=str(ROOT))
-    subprocess.run(["git", "push", "-f", "origin", args.tag], cwd=str(ROOT))
+    subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=str(ROOT), check=True)
+    subprocess.run(["git", "push", "-f", "origin", args.tag], cwd=str(ROOT), check=True)
 
-    note = ["Портабельный exe, архив и установщик.",
-            "Автообновление: приложение само находит этот релиз",
-            "и подменяет бинарник при перезапуске."]
-    body = "## Nexus-AI-HARNESS " + VERSION + "" + chr(10) * 2 + " ".join(note) + chr(10)
+    notes = ROOT / f"release-notes-{VERSION}.md"
+    if notes.exists():
+        body = notes.read_text(encoding="utf-8").strip() + chr(10)
+    else:
+        note = ["Портабельный exe, архив и установщик.",
+                "Автообновление: приложение само находит этот релиз",
+                "и подменяет бинарник при перезапуске."]
+        body = ("## Nexus-AI-HARNESS " + VERSION + chr(10) * 2
+                + chr(10).join(note) + chr(10))
 
     release = api("POST", f"https://api.github.com/repos/{REPO}/releases", {
         "tag_name": args.tag, "name": f"Nexus-AI-HARNESS {VERSION}",

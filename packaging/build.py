@@ -76,13 +76,20 @@ def pyinstaller(entry: str, name: str, dist_dir: Path, extra: list[str]) -> Path
 
 def build_exe() -> Path:
     icon = make_icon()
+    sep = ";" if sys.platform == "win32" else ":"
     extra = [
-        "--add-data", f"{ROOT / 'nexus' / 'ui'}{';' if sys.platform == 'win32' else ':'}ui",
+        "--add-data", f"{ROOT / 'nexus' / 'ui'}{sep}ui",
         "--collect-submodules", "nexus",
         "--hidden-import", "nexus.daemon",
         "--hidden-import", "nexus.update",
         "--hidden-import", "nexus.version",
     ]
+    # Без этого в exe не было data/hooks.json: хуки молча не работали,
+    # а data/hooks/guard.py вообще отсутствовал.
+    for relative in ("data/hooks.json", "data/hooks"):
+        path = ROOT / relative
+        if path.exists():
+            extra += ["--add-data", f"{path}{sep}{relative}"]
     if icon.exists():
         extra += ["--icon", str(icon)]
     return pyinstaller("app_main.py", "Nexus-AI-HARNESS", DIST / "portable", extra)
@@ -98,7 +105,11 @@ def build_zip(exe: Path) -> Path:
             path = ROOT / extra
             if path.exists():
                 archive.write(path, extra)
-        archive.writestr("data/workspace/.gitkeep", "")
+        # Пустые каталоги данных: при первом запуске prepare() их создаст,
+        # но архив должен быть самодостаточным и без пользовательских данных.
+        for folder in ("workspace", "training", "sessions", "shots",
+                       "browser-profile", "logs"):
+            archive.writestr(f"data/{folder}/.gitkeep", "")
     print("архив:", target, f"{target.stat().st_size / 1048576:.1f} МБ")
     return target
 
@@ -139,7 +150,10 @@ def main() -> int:
     exe = DIST / "portable" / EXE
     if everything or args.exe:
         exe = build_exe()
-    archive = next((DIST / "archive").glob("Nexus-AI-HARNESS-*-portable.zip"), None)
+    expected = DIST / "archive" / f"Nexus-AI-HARNESS-{VERSION}-portable.zip"
+    # --setup без --zip должен брать архив ровно этой версии, а не первый
+    # попавшийся старый: иначе setup упаковывает чужую сборку.
+    archive = expected if expected.exists() else None
     if everything or args.zip:
         if not exe.exists():
             print("нет exe — сначала --exe")

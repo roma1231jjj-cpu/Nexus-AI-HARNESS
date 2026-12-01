@@ -46,6 +46,9 @@ const I18N = {
     deny: "Отклонить",
     allow: "Разрешить",
     messagesCount: "{n} сообщений",
+    messagesCountOne: "{n} сообщение",
+    messagesCountFew: "{n} сообщения",
+    messagesCountMany: "{n} сообщений",
     done: "готово",
     error: "ошибка",
     emptyTitle: "готов.",
@@ -85,6 +88,7 @@ const I18N = {
     approveFailed: "подтверждение не ушло: {e}",
     filesAdded: "файлов принято: {n}{bad}{failed}",
     filesFailedPart: " · не принято {n}",
+    fileTooLarge: "файл {name} слишком большой (максимум {mb} МБ)",
     emptyCats: "разделы не найдены — нажми «Базовый минимум»",
     composeDone: "train {train} / val {val}",
     composeFailed: "датасет не собрался: {e}",
@@ -106,6 +110,7 @@ const I18N = {
     "ev.trainTooFew": "мало материала: {n} примеров (нужно минимум 8)",
     "ev.addFailed": "материал не принят: {e}",
     "ev.noSession": "нет такой сессии",
+    "ev.sessionBusy": "сессия ещё выполняется — остановлена, повторите удаление",
     "ev.noSeedScript": "в сборке нет packaging/seed_training.py",
     "ev.updateNotGit": "это не git-копия — обновление только вручную",
     "ev.updateGitError": "git: {e}",
@@ -118,6 +123,22 @@ const I18N = {
     "ev.updateDownloadFailed": "не скачалось: {e}",
     "ev.updateDownloaded": "скачана версия {v} — применится при следующем запуске",
     "ev.updatePending": "проверка обновлений ещё не шла",
+    "ev.updateHashMismatch": "скачанный файл не совпал по SHA-256 — обновление отменено",
+    "ev.badBody": "тело запроса не разобрано",
+    "ev.badConfig": "параметр {field} отклонён",
+    "ev.badMode": "неизвестный режим доступа",
+    "ev.emptyMessage": "пустое сообщение",
+    "ev.messageTooLong": "сообщение слишком длинное (лимит {max} символов)",
+    "ev.seedFailed": "seed не запустился: {e}",
+    "ev.unauthorized": "нет доступа: открой страницу заново",
+    "ev.trainBadCategories": "некорректные категории обучения",
+    "ev.trainBadParam": "параметр обучения {field} вне допустимого диапазона",
+    "ev.trainBadName": "некорректное имя запуска",
+    "ev.trainBadOut": "папка адаптеров должна быть внутри finetune",
+    "ev.trainNoCategories": "не выбрано ни одной категории",
+    "ev.trainNoFinetune": "не найден скрипт обучения: {path}",
+    "ev.trainStartFailed": "обучение не стартовало: {error}",
+    "ev.trainStopFailed": "обучение не остановилось: процесс {pid} ещё жив",
   },
   en: {
     brandSub: "an agent with access to the PC",
@@ -164,6 +185,9 @@ const I18N = {
     deny: "Deny",
     allow: "Allow",
     messagesCount: "{n} messages",
+    messagesCountOne: "{n} message",
+    messagesCountFew: "{n} messages",
+    messagesCountMany: "{n} messages",
     done: "done",
     error: "error",
     emptyTitle: "is ready.",
@@ -203,6 +227,7 @@ const I18N = {
     approveFailed: "approval was not sent: {e}",
     filesAdded: "files accepted: {n}{bad}{failed}",
     filesFailedPart: " · rejected {n}",
+    fileTooLarge: "file {name} is too large (maximum {mb} MB)",
     emptyCats: "no sections found — press “Baseline set”",
     composeDone: "train {train} / val {val}",
     composeFailed: "dataset was not built: {e}",
@@ -224,6 +249,7 @@ const I18N = {
     "ev.trainTooFew": "not enough material: {n} examples (8 minimum)",
     "ev.addFailed": "material was not accepted: {e}",
     "ev.noSession": "no such session",
+    "ev.sessionBusy": "session is still running — stopped it, retry deletion",
     "ev.noSeedScript": "this build has no packaging/seed_training.py",
     "ev.updateNotGit": "this is not a git checkout — update manually",
     "ev.updateGitError": "git: {e}",
@@ -236,6 +262,22 @@ const I18N = {
     "ev.updateDownloadFailed": "download failed: {e}",
     "ev.updateDownloaded": "version {v} downloaded — applied on next launch",
     "ev.updatePending": "the update check has not run yet",
+    "ev.updateHashMismatch": "downloaded file failed SHA-256 — update cancelled",
+    "ev.badBody": "request body could not be parsed",
+    "ev.badConfig": "parameter {field} was rejected",
+    "ev.badMode": "unknown access mode",
+    "ev.emptyMessage": "empty message",
+    "ev.messageTooLong": "message is too long (limit {max} characters)",
+    "ev.seedFailed": "seed did not start: {e}",
+    "ev.unauthorized": "access denied: reopen the page",
+    "ev.trainBadCategories": "invalid training categories",
+    "ev.trainBadParam": "training parameter {field} is out of range",
+    "ev.trainBadName": "invalid run name",
+    "ev.trainBadOut": "adapter folder must be inside finetune",
+    "ev.trainNoCategories": "no categories selected",
+    "ev.trainNoFinetune": "training script not found: {path}",
+    "ev.trainStartFailed": "training did not start: {error}",
+    "ev.trainStopFailed": "training did not stop: process {pid} is still alive",
   },
 };
 
@@ -294,6 +336,18 @@ function t(key, vars) {
     });
   }
   return text;
+}
+
+function messagesText(n) {
+  const count = Math.max(0, Number(n) || 0);
+  const lang = nexusLang();
+  if (lang === "en") return t(count === 1 ? "messagesCountOne" : "messagesCountMany", { n: count });
+  const tail = count % 100;
+  const last = count % 10;
+  if (tail >= 11 && tail <= 14) return t("messagesCountMany", { n: count });
+  if (last === 1) return t("messagesCountOne", { n: count });
+  if (last >= 2 && last <= 4) return t("messagesCountFew", { n: count });
+  return t("messagesCountMany", { n: count });
 }
 
 function catText(cat) {

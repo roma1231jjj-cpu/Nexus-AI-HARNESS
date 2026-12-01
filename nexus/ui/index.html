@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Nexus-Harness</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+  // Тема применяется до первой отрисовки: иначе светлая вспышка при запуске.
+  try {
+    var nexusTheme = localStorage.getItem("nexus-theme") || "dark";
+    if (["dark", "light", "graphite"].indexOf(nexusTheme) >= 0) {
+      document.documentElement.dataset.theme = nexusTheme;
+    }
+  } catch (e) {}
+</script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -122,7 +131,7 @@
         <textarea id="input" rows="1" data-i18n-placeholder="inputPlaceholder" placeholder="Задача для Nexus…  Enter — отправить, Shift+Enter — новая строка"></textarea>
         <button id="send" class="send" data-i18n="send">Отправить</button>
       </div>
-      <div class="hint" id="hint" data-i18n="hintPlan">Plan: подтверждаешь каждое действие · Act: без вопросов, кроме мыши · Full: полный доступ</div>
+      <div class="hint" id="hint">Plan: подтверждаешь каждое действие · Act: без вопросов, кроме мыши · Full: полный доступ</div>
     </div>
   </main>
 </div>

@@ -6,7 +6,10 @@ import copy
 import json
 import os
 import sys
+import threading
 from pathlib import Path
+
+from .safety import DANGEROUS
 
 FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE = Path(getattr(sys, "_MEIPASS", "")) if FROZEN else None
@@ -25,6 +28,7 @@ SHOTS = DATA / "shots"
 BROWSER_PROFILE = DATA / "browser-profile"
 CONFIG_PATH = DATA / "config.local.json"
 LEGACY_CONFIG = DATA / "config.json"
+_SAVE_LOCK = threading.Lock()
 
 MODES: dict[str, dict] = {
     "plan": {
@@ -39,32 +43,12 @@ MODES: dict[str, dict] = {
     },
     "full": {
         "name": "Full",
-        "hint": "полный доступ: мышь, клавиатура, экран, всё",
+        "hint": "полный доступ; разрушительные команды всё равно с подтверждением",
         "ask": "never",
     },
 }
 
-# Команды, которые спрашиваем даже в Act.
-DANGEROUS = [
-    r"\brm\s+(-[a-z]+\s+)*/",
-    r"\b(format|format-volume)\b",
-    r"\bshutdown\b",
-    r"\brestart-computer\b",
-    r"\bstop-computer\b",
-    r"\bdiskpart\b",
-    r"\bbcdedit\b",
-    r"\bvssadmin\b",
-    r"\bcipher\s+/w",
-    r"\b(reg\s+(add|delete)|set-itemproperty\s+.*\\run)\b",
-    r"\b(taskkill|stop-process)\b.*\b(explorer|lsass|winlogon|csrss)\b",
-    r"\b(rd|rmdir)\s+/s\b",
-    r"\bdel\s+/[fsq]\b",
-    r"\b(remove-item|erase)\b.*\b(-recurse|-force|/s|/q)\b",
-    r"\b(takeown|icacls)\b",
-    r"\bnet\s+user\b",
-    r"\bwmic\b.*\bdelete\b",
-    r"\bschtasks\b.*\b(create|delete)\b",
-]
+# Список живёт в nexus.safety: его же использует pre_tool-хук.
 
 DEFAULTS: dict = {
     "provider": "ollama",
@@ -128,11 +112,13 @@ DEFAULTS: dict = {
 }
 
 
-def _merge(base: dict, extra: dict) -> dict:
+def _merge(base: dict, extra: dict, _depth: int = 0) -> dict:
     out = copy.deepcopy(base)
-    for key, value in (extra or {}).items():
+    if not isinstance(extra, dict) or _depth > 50:
+        return out
+    for key, value in extra.items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge(out[key], value)
+            out[key] = _merge(out[key], value, _depth + 1)
         else:
             out[key] = value
     return out
@@ -166,9 +152,84 @@ def _detect_browser() -> str:
 def _read_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _clean_path(value: Any, fallback: str) -> str:
+    """Путь из конфига не должен ронять Path()/resolve() на NUL и мусоре."""
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        return fallback
+    try:
+        Path(value)
+    except (OSError, ValueError):
+        return fallback
+    return value
+
+
+def _normalize(cfg: dict) -> dict:
+    """Опечатка в конфиге не должна отключать предохранители молча."""
+    if not isinstance(cfg, dict):
+        cfg = copy.deepcopy(DEFAULTS)
+    raw = cfg.get("max_steps", DEFAULTS["max_steps"])
+    try:
+        steps = int(raw)
+        if (isinstance(raw, bool) or not 1 <= steps <= 200
+                or (isinstance(raw, float) and not raw.is_integer())):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        steps = DEFAULTS["max_steps"]
+    cfg["max_steps"] = steps
+    if not valid_mode(cfg.get("mode")):
+        cfg["mode"] = "plan"
+    for field in ("provider", "model"):
+        if not isinstance(cfg.get(field), str):
+            cfg[field] = DEFAULTS[field]
+    raw_reasoning = cfg.get("reasoning", True)
+    if isinstance(raw_reasoning, str):
+        cfg["reasoning"] = raw_reasoning.strip().lower() not in ("", "0", "false", "no", "off")
+    else:
+        cfg["reasoning"] = bool(raw_reasoning)
+    cfg["workspace"] = _clean_path(cfg.get("workspace"), DEFAULTS["workspace"])
+    if not isinstance(cfg.get("providers"), dict):
+        cfg["providers"] = copy.deepcopy(DEFAULTS["providers"])
+    else:
+        cfg["providers"] = {str(k): v for k, v in cfg["providers"].items()
+                            if isinstance(v, dict)}
+        for provider in cfg["providers"].values():
+            for field in ("kind", "base_url", "api_key_env", "model", "label"):
+                if field in provider and not isinstance(provider[field], str):
+                    provider.pop(field)
+    browser = cfg.get("browser")
+    if not isinstance(browser, dict):
+        cfg["browser"] = copy.deepcopy(DEFAULTS["browser"])
+    else:
+        viewport = browser.get("viewport")
+        if (not isinstance(viewport, (list, tuple)) or len(viewport) != 2
+                or any(isinstance(v, bool) or not isinstance(v, int) for v in viewport)):
+            browser["viewport"] = list(DEFAULTS["browser"]["viewport"])
+        else:
+            browser["viewport"] = [max(320, min(7680, viewport[0])),
+                                   max(240, min(4320, viewport[1]))]
+        for field in ("executable", "profile_dir"):
+            browser[field] = _clean_path(browser.get(field),
+                                         DEFAULTS["browser"][field])
+        if not browser["profile_dir"].strip():
+            browser["profile_dir"] = DEFAULTS["browser"]["profile_dir"]
+        # Строка "true" не должна давать разную подпись браузера и запуск.
+        browser["headless"] = browser.get("headless") is True
+        browser["isolated"] = browser.get("isolated", True) is True
+    mcp = cfg.get("mcp")
+    if not isinstance(mcp, dict):
+        cfg["mcp"] = copy.deepcopy(DEFAULTS["mcp"])
+    elif not isinstance(mcp.get("servers"), dict):
+        mcp["servers"] = {}
+    else:
+        mcp["servers"] = {str(k): v for k, v in mcp["servers"].items()
+                          if isinstance(v, dict)}
+    cfg["hooks_file"] = _clean_path(cfg.get("hooks_file"), DEFAULTS["hooks_file"])
+    return cfg
 
 
 def load() -> dict:
@@ -191,15 +252,34 @@ def load() -> dict:
     if legacy is not None and (local is None or legacy_newer):
         cfg = _merge(cfg, legacy)
         save(cfg)
-    if not (cfg.get("browser") or {}).get("executable"):
-        cfg.setdefault("browser", {})["executable"] = _detect_browser()
-    return cfg
+    browser = cfg.get("browser")
+    if not isinstance(browser, dict):
+        browser = {}
+        cfg["browser"] = browser
+    if not browser.get("executable"):
+        browser["executable"] = _detect_browser()
+    return _normalize(cfg)
 
 
 def save(cfg: dict) -> dict:
-    merged = _merge(DEFAULTS, cfg)
+    merged = _normalize(_merge(DEFAULTS, cfg))
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Атомарная запись: падение/выключение посреди save не должно оставить
+    # обрезанный config.local.json, из-за которого слетят режим и модель.
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    with _SAVE_LOCK:
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(merged, ensure_ascii=False, indent=2))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, CONFIG_PATH)
+        except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
     return merged
 
 
@@ -220,7 +300,8 @@ def system_prompt(cfg: dict) -> str:
         "all": "Каждый вызов инструмента требует подтверждения пользователя. Планируй короткими шагами.",
         "dangerous": "Действуй самостоятельно. Спрашивай только про опасные и необратимые операции "
                      "и про управление мышью/клавиатурой.",
-        "never": "Полный доступ. Ничего не спрашивай, действуй и проверяй результат сам.",
+        "never": "Полный доступ: действуй и проверяй результат сам. Разрушительные "
+                 "команды (format, shutdown, rm -rf и подобные) всё равно подтверждай.",
     }[mode["ask"]]
 
     thinking = ""
