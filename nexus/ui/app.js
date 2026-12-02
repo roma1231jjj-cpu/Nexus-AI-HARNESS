@@ -2,6 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const NOSTREAM = new URLSearchParams(location.search).has("nostream");
+// Токен в разметке появляется только при валидном доступе; аноним входит через /api/login.
 const TOKEN = (document.querySelector('meta[name="nexus-token"]') || {}).content || "";
 const MODE_HINT = { plan: "hintPlanOnly", act: "hintAct", full: "hintFull" };
 const MAX_UPLOAD_FILE = 8 * 1024 * 1024;
@@ -34,6 +35,8 @@ const state = {
   resyncTimer: null,
   watchTimer: null,
   nostreamTimer: null,
+  searchTimer: null,
+  searchQuery: "",
   pollFails: 0,
   pending: null,
   busy: false,
@@ -73,7 +76,14 @@ const prettyJson = (obj) => {
 function codeText(obj, field) {
   if (!obj) return "";
   if (typeof obj === "string") return obj;
-  if (obj.code) return t(obj.code, obj.vars || {});
+  if (obj.code) {
+    const translated = t(obj.code, obj.vars || {});
+    if (translated !== obj.code) return translated;
+    // Нет перевода — не показываем сырой «ev.internal», а по-человечески.
+    return obj.code.replace(/^ev\./, "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/_/g, " ").toLowerCase();
+  }
   const value = obj[field || "text"];
   return value == null ? "" : String(value);
 }
@@ -109,7 +119,8 @@ async function guard(fn) {
 }
 
 async function api(path, body, method) {
-  const headers = { "X-Nexus-Token": TOKEN };
+  const headers = {};
+  if (TOKEN) headers["X-Nexus-Token"] = TOKEN;
   if (body) headers["Content-Type"] = "application/json";
   const res = await fetch(path, {
     method: method || (body ? "POST" : "GET"),
@@ -235,21 +246,97 @@ function renderHint() {
   $("hint").textContent = t(MODE_HINT[state.cfg.mode] || "hintPlanOnly");
 }
 
-function renderSessions() {
+function renderSessions(list) {
   const box = $("sessions");
   box.innerHTML = "";
-  (Array.isArray(state.sessions) ? state.sessions : []).forEach((s) => {
+  const items = Array.isArray(list) ? list : (Array.isArray(state.sessions) ? state.sessions : []);
+  if (!items.length && state.searchQuery) {
+    const empty = document.createElement("div");
+    empty.className = "session-empty";
+    empty.textContent = t("searchNoResults");
+    box.appendChild(empty);
+  }
+  items.forEach((s) => {
     const row = document.createElement("div");
     row.className = "session" + (state.session && state.session.id === s.id ? " active" : "");
     row.setAttribute("role", "button");
     row.tabIndex = 0;
+    const label = document.createElement("span");
+    label.className = "session-label";
     const plain = s.auto_title || s.title === "Новая сессия" || s.title === "New chat";
-    row.textContent = plain ? t("newChat") : s.title;
-    row.title = messagesText(s.messages);
+    label.textContent = plain ? t("newChat") : s.title;
+    row.title = (s.snippet ? s.snippet + "\n" : "") + messagesText(s.messages);
+    row.appendChild(label);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "session-del";
+    del.textContent = "×";
+    del.title = t("deleteSession");
+    del.setAttribute("aria-label", t("deleteSession"));
+    del.onclick = (ev) => {
+      ev.stopPropagation();
+      guard(() => deleteSession(s.id));
+    };
+    row.appendChild(del);
     row.onclick = () => guard(() => openSession(s.id));
-    row.onkeydown = (ev) => activateOnKey(ev, () => guard(() => openSession(s.id)));
+    row.onkeydown = (ev) => {
+      if (ev.target === del) return;
+      activateOnKey(ev, () => guard(() => openSession(s.id)));
+    };
     box.appendChild(row);
   });
+}
+
+async function deleteSession(id) {
+  if (!confirm(t("deleteConfirm"))) return;
+  await api(`/api/sessions/${id}`, null, "DELETE");
+  stopNoStreamPoll();
+  if (state.session && state.session.id === id) {
+    if (state.sse) {
+      state.sse.close();
+      state.sse = null;
+    }
+    state.session = null;
+    await refreshSessions();
+    if (state.sessions.length) {
+      await openSession(state.sessions[0].id);
+    } else {
+      const session = await api("/api/sessions", {});
+      state.session = session;
+      state.session.messages = [];
+      state.session.todos = [];
+      await refreshSessions();
+      renderTodos([]);
+      renderMessages();
+      connectSse(session.id);
+      setBusy(false);
+      $("input").focus();
+    }
+  } else {
+    await refreshSessions();
+  }
+}
+
+function scheduleSearch() {
+  clearTimeout(state.searchTimer);
+  const q = $("sessionSearch").value.trim();
+  state.searchQuery = q;
+  if (!q) {
+    renderSessions();
+    refreshSessions().catch(() => {});
+    return;
+  }
+  // Мгновенная клиентская фильтрация по названию + серверный поиск по содержимому.
+  const needle = q.toLowerCase();
+  const local = (state.sessions || []).filter((s) =>
+    String(s.title || "").toLowerCase().includes(needle));
+  if (local.length) renderSessions(local);
+  state.searchTimer = setTimeout(async () => {
+    await guard(async () => {
+      const data = await api(`/api/sessions?q=${encodeURIComponent(q)}`);
+      if (state.searchQuery === q) renderSessions(data.sessions || []);
+    });
+  }, 300);
 }
 
 function renderTodos(todos) {
@@ -383,6 +470,56 @@ const scrollDown = (force) => {
 };
 
 /* ------------------------------------------------------------------ сессии */
+function showLogin(message) {
+  const stream = $("stream");
+  stream.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "empty";
+  const title = document.createElement("b");
+  title.textContent = t("loginTitle");
+  const hint = document.createElement("div");
+  hint.className = "mut small";
+  hint.textContent = t("loginHint") + (message ? "\n" + message : "");
+  const input = document.createElement("input");
+  input.type = "password";
+  input.className = "pick login-input";
+  input.autocomplete = "off";
+  const btn = document.createElement("button");
+  btn.className = "btn allow";
+  btn.textContent = t("loginBtn");
+  const tryLogin = async () => {
+    const token = input.value.trim();
+    if (!token) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(codeText(data, "error") || String(res.status));
+      }
+      location.reload();
+    } catch (err) {
+      notify(t("loginFailed", { e: err.message }), true);
+      btn.disabled = false;
+      input.focus();
+    }
+  };
+  btn.onclick = tryLogin;
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") tryLogin();
+  });
+  box.appendChild(title);
+  box.appendChild(hint);
+  box.appendChild(input);
+  box.appendChild(btn);
+  stream.appendChild(box);
+  input.focus();
+}
+
 async function openSession(id) {
   const session = await api(`/api/sessions/${id}`);
   if (!session || typeof session !== "object") throw new Error(t("actionFailed", { e: "bad session" }));
@@ -410,7 +547,8 @@ function connectSse(id) {
     state.sse.onopen = null;
     state.sse.close();
   }
-  const sse = new EventSource(`/api/sessions/${id}/events?token=${encodeURIComponent(TOKEN)}`);
+  // Токен больше не в URL: SSE авторизуется той же cookie, что и страница.
+  const sse = new EventSource(`/api/sessions/${id}/events`);
   sse.onopen = () => {
     state.sseTries = 0;
     clearNotify();
@@ -464,8 +602,21 @@ function pollNoStream(id) {
   stopNoStreamPoll();
   const tick = async () => {
     if (!state.session || state.session.id !== id) return;
-    await guard(() => resync(id));
-    if (state.busy && state.session && state.session.id === id) {
+    let running = state.busy;
+    try {
+      const session = await api(`/api/sessions/${id}`);
+      if (!state.session || state.session.id !== id) return;
+      running = !!session.running;
+      state.session.messages = Array.isArray(session.messages) ? session.messages : [];
+      state.session.todos = Array.isArray(session.todos) ? session.todos : [];
+      renderMessages();
+      renderTodos(state.session.todos);
+      setBusy(running);
+    } catch (err) {
+      // Ответ потерян, но ход на сервере мог уже стартовать: опрос не бросаем.
+      running = state.busy;
+    }
+    if (state.session && state.session.id === id && (running || state.busy)) {
       state.nostreamTimer = setTimeout(tick, 2000);
     }
   };
@@ -661,11 +812,12 @@ async function send() {
     setBusy(true);
     try {
       await api(`/api/sessions/${sessionId}/message`, { text, mode: state.cfg.mode });
-      pollNoStream(sessionId);
     } catch (err) {
       setBusy(false);
       pushError({ text: t("sendFailed", { e: err.message }) });
     }
+    // Опрос стартуем всегда: POST мог дойти до сервера и потеряться по ответу.
+    pollNoStream(sessionId);
     armBusyWatch();
   });
 }
@@ -988,8 +1140,12 @@ $("input").addEventListener("input", () => {
   el.style.height = Math.min(el.scrollHeight, 190) + "px";
 });
 
+$("sessionSearch").addEventListener("input", scheduleSearch);
+
 $("newSession").onclick = () => guard(async () => {
   stopNoStreamPoll();
+  if ($("sessionSearch")) $("sessionSearch").value = "";
+  state.searchQuery = "";
   const session = await api("/api/sessions", {});
   state.session = session;
   state.session.messages = [];
@@ -1067,6 +1223,7 @@ async function boot() {
   state.sessions = data.sessions;
   state.models = data.models || [];
   state.version = data.version || "";
+  state.searchQuery = "";
 
   renderModes();
   renderProvider();
@@ -1075,6 +1232,10 @@ async function boot() {
   renderSessions();
   paintVersion();
   updateSendState();
+
+  // workspace «/» или корень диска: агент получит доступ ко всему диску.
+  const ws = String(state.cfg.workspace || "");
+  if (ws === "/" || /^[a-zA-Z]:\\?$/.test(ws)) notify(t("workspaceRoot"), true);
 
   if (state.sessions.length) {
     await openSession(state.sessions[0].id);
@@ -1093,6 +1254,7 @@ async function boot() {
 }
 
 boot().catch((err) => {
+  if (err && err.status === 401) return showLogin();
   $("stream").innerHTML = `<div class="empty">${esc(t("bootFailed", { e: err.message }))}</div>`;
 });
 
@@ -1139,6 +1301,8 @@ window.addEventListener("unhandledrejection", (ev) => {
 window.onNexusLangChange = () => {
   paintTheme();
   paintVersion();
+  const search = $("sessionSearch");
+  if (search) search.placeholder = t("searchPlaceholder");
   if (state.cfg) {
     renderModes();
     renderProvider();
