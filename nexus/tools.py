@@ -173,9 +173,27 @@ def _atomic_write(target: Path, data: bytes) -> None:
                 pass
 
 
+def _unescape_lines(value: str, min_hits: int = 2) -> str:
+    """Литеральные \n от модели → настоящие переводы строк.
+
+    Модели часто присылают content с заэкранированными \n (двойное
+    экранирование в JSON-аргументах), и fs_write сохранял их как текст.
+    Раскрываем только если настоящих переводов строк нет и литеральных
+    достаточно (min_hits), чтобы не портить однострочный код с "\n" внутри.
+    """
+    if not isinstance(value, str) or "\n" in value:
+        return value
+    if value.count("\\n") + value.count("\\r") < min_hits:
+        return value
+    value = value.replace("\\r\\n", "\n").replace("\\r", "\n").replace("\\n", "\n")
+    value = value.replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+    return value
+
+
 def _write(ctx: Ctx, path: str, content: str) -> str:
     if not isinstance(content, str):
         raise ValueError("content должен быть строкой")
+    content = _unescape_lines(content)
     target = ctx.resolve(path)
     blocked = _blocked(target)
     if blocked:
@@ -208,6 +226,8 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
 def _edit(ctx: Ctx, path: str, old: str, new: str) -> str:
     if not isinstance(old, str) or not isinstance(new, str):
         raise ValueError("old и new должны быть строками")
+    old = _unescape_lines(old)
+    new = _unescape_lines(new)
     target = ctx.resolve(path)
     if not target.exists():
         return f"нет файла: {target}"
@@ -225,6 +245,15 @@ def _edit(ctx: Ctx, path: str, old: str, new: str) -> str:
     if not needle:
         return "пустой фрагмент для замены"
     count = hay.count(needle)
+    # Модель экранировала переводы строк в old, а в файле они настоящие:
+    # пробуем раскрывать, только если дословный фрагмент не нашёлся.
+    if count == 0:
+        unescaped = _unescape_lines(needle, min_hits=1)
+        if unescaped != needle:
+            count = hay.count(unescaped)
+            if count:
+                needle = unescaped
+                new = _unescape_lines(new, min_hits=1)
     if count == 0:
         return "фрагмент не найден — прочитай файл и повтори с точным текстом"
     if count > 1:
@@ -490,6 +519,7 @@ def _screen(ctx: Ctx) -> str:
     return (f"снимок экрана: {info['path']} ({info['width']}x{info['height']}), "
             f"виртуальный стол {mono['width']}x{mono['height']} в ({mono['x']},{mono['y']}). "
             "Клик по пикселям — gui_click.")
+
 
 def _gui_json(data: dict[str, Any]) -> str:
     # Возврат {"error": ...} без исключения раньше писал ok=true.

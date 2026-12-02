@@ -8,8 +8,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-
-from .safety import DANGEROUS
+from typing import Any
 
 FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE = Path(getattr(sys, "_MEIPASS", "")) if FROZEN else None
@@ -57,6 +56,7 @@ DEFAULTS: dict = {
     "reasoning": True,
     "workspace": str(WORKSPACE),
     "max_steps": 24,
+    "num_ctx": 16384,
     "providers": {
         "mock": {
             "kind": "mock",
@@ -110,6 +110,36 @@ DEFAULTS: dict = {
     },
     "hooks_file": str(DATA / "hooks.json"),
 }
+
+
+# Поля провайдера, которые вообще могут лежать в конфиге: произвольные
+# ключи (api_key и подобное) через /api/config сохраняться не должны.
+PROVIDER_FIELDS = ("kind", "base_url", "api_key_env", "model", "label")
+
+
+def _is_secret_field(field: str) -> bool:
+    """Имя поля похоже на секрет (api_key, access_token и подобное)."""
+    name = str(field).strip().lower()
+    if name in ("token", "secret", "password", "passwd", "api_key", "apikey"):
+        return True
+    return name.endswith(("_key", "_token", "_secret", "_password"))
+
+
+def public_config(cfg: dict) -> dict:
+    """Копия конфига без секретов: она уходит в UI через /api/state."""
+    out = copy.deepcopy(cfg)
+    buckets = [out]
+    providers = out.get("providers")
+    if isinstance(providers, dict):
+        buckets.extend(conf for conf in providers.values() if isinstance(conf, dict))
+    mcp = out.get("mcp")
+    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):
+        buckets.extend(conf for conf in mcp["servers"].values() if isinstance(conf, dict))
+    for bucket in buckets:
+        for field in list(bucket):
+            if _is_secret_field(field) and bucket[field] not in ("", None):
+                bucket[field] = "***"
+    return out
 
 
 def _merge(base: dict, extra: dict, _depth: int = 0) -> dict:
@@ -192,15 +222,23 @@ def _normalize(cfg: dict) -> dict:
     else:
         cfg["reasoning"] = bool(raw_reasoning)
     cfg["workspace"] = _clean_path(cfg.get("workspace"), DEFAULTS["workspace"])
+    raw_num_ctx = cfg.get("num_ctx", DEFAULTS["num_ctx"])
+    try:
+        num_ctx = int(raw_num_ctx)
+        if isinstance(raw_num_ctx, bool) or not 1024 <= num_ctx <= 131072:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        num_ctx = DEFAULTS["num_ctx"]
+    cfg["num_ctx"] = num_ctx
     if not isinstance(cfg.get("providers"), dict):
         cfg["providers"] = copy.deepcopy(DEFAULTS["providers"])
     else:
-        cfg["providers"] = {str(k): v for k, v in cfg["providers"].items()
-                            if isinstance(v, dict)}
-        for provider in cfg["providers"].values():
-            for field in ("kind", "base_url", "api_key_env", "model", "label"):
-                if field in provider and not isinstance(provider[field], str):
-                    provider.pop(field)
+        # Whitelist на сохранение: неизвестные поля (и секреты вроде api_key)
+        # выбрасываются и при загрузке, и при записи конфига.
+        cfg["providers"] = {
+            str(k): {f: v[f] for f in PROVIDER_FIELDS if isinstance(v.get(f), str)}
+            for k, v in cfg["providers"].items() if isinstance(v, dict)
+        }
     browser = cfg.get("browser")
     if not isinstance(browser, dict):
         cfg["browser"] = copy.deepcopy(DEFAULTS["browser"])

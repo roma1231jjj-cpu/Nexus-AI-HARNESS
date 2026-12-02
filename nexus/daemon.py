@@ -63,6 +63,12 @@ def _token() -> str:
 
 
 TOKEN = _token()
+COOKIE = "nx_token"
+
+
+def _login_cookie(max_age: int = 60 * 60 * 24 * 365) -> str:
+    lifetime = f"; Max-Age={max_age}" if max_age > 0 else "; Max-Age=0"
+    return f"{COOKIE}={TOKEN}; Path=/; HttpOnly; SameSite=Strict{lifetime}"
 
 
 def _config_stamp() -> tuple[tuple[str, int, int], ...]:
@@ -146,7 +152,8 @@ class App:
         provider_conf = (self.cfg.get("providers") or {}).get(provider_id) or {}
         effective_model = str(self.cfg.get("model") or provider_conf.get("model") or "")
         return {
-            "config": self.cfg,
+            # В UI конфиг уходит без секретов: api_key и подобное маскируется.
+            "config": config.public_config(self.cfg),
             # UI проверяет именно это поле: у провайдера может быть модель
             # по умолчанию, пока cfg.model пуст.
             "model": effective_model,
@@ -242,22 +249,24 @@ class Handler(BaseHTTPRequestHandler):
     def _origin_ok(self) -> bool:
         origin = (self.headers.get("Origin") or "").strip().lower()
         if not origin:
-            # Токен больше не принимается из Cookie, а заголовок X-Nexus-Token
-            # нельзя поставить из чужой формы. Поэтому запрос без Origin — это
-            # curl/CLI, а не CSRF; разрешаем, но только с валидным токеном.
+            # Запрос без Origin — это curl/CLI или SSE/EventSource, а не CSRF:
+            # чужая страница не может поставить ни наш Cookie (SameSite=Strict),
+            # ни заголовок X-Nexus-Token. Разрешаем, но только с валидным токеном.
             return True
         port = self.server.server_address[1]
         return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}",
                           f"http://[::1]:{port}")
 
     def _authorized(self) -> bool:
+        # Заголовок — для curl/CLI, cookie — для браузера (страница, SSE).
         supplied = self.headers.get("X-Nexus-Token") or ""
-        if (not supplied and self.command == "GET"
-                and self.path.split("?")[0].endswith("/events")):
-            # EventSource не умеет заголовки, поэтому SSE получает токен в query.
-            query = parse_qs(urlsplit(self.path).query)
-            supplied = (query.get("token") or [""])[0]
-        return bool(supplied) and hmac.compare_digest(supplied, TOKEN)
+        if supplied and hmac.compare_digest(supplied, TOKEN):
+            return True
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE and value and hmac.compare_digest(value, TOKEN):
+                return True
+        return False
 
     def _deny(self) -> None:
         # Недочитанное тело в keep-alive стало бы «следующим запросом».
@@ -267,13 +276,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(403, b"forbidden", "text/plain; charset=utf-8")
 
-    def _json(self, data: Any, code: int = 200) -> None:
+    def _json(self, data: Any, code: int = 200, extra: dict[str, str] | None = None) -> None:
         try:
             body = json.dumps(data, ensure_ascii=False).encode()
         except (TypeError, ValueError, RecursionError):
             body = b'{"error":"unserializable response","code":"ev.internal"}'
             code = 500
-        self._send(code, body)
+        self._send(code, body, extra=extra)
 
     def _body(self) -> dict[str, Any]:
         if self.headers.get("Transfer-Encoding"):
@@ -316,6 +325,28 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise _BadBody("ожидался JSON-объект")
         return data
+
+    def _login(self) -> None:
+        if not self._host_ok() or not self._origin_ok():
+            self.close_connection = True
+            return self._send(403, b"forbidden", "text/plain; charset=utf-8")
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self.close_connection = True
+            return self._send(415, b"json required", "text/plain; charset=utf-8")
+        try:
+            body = self._body()
+        except _BadBody as exc:
+            self.close_connection = True
+            return self._json({"error": str(exc), "code": "ev.badBody", "vars": {}}, 400)
+        supplied = str(body.get("token") or "")
+        if not supplied or not hmac.compare_digest(supplied, TOKEN):
+            self.close_connection = True
+            return self._json({"error": "неверный токен", "code": "ev.unauthorized",
+                               "vars": {}}, 401)
+        # Cookie ставит только сам демон после проверки токена: GET / токен
+        # раздаёт только тем, кто им уже владеет.
+        return self._json({"ok": True}, 200, {"Set-Cookie": _login_cookie()})
 
     def _static(self, rel: str, token: bool = False) -> None:
         base = Path(UI_DIR).resolve()
@@ -372,7 +403,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             if not self._origin_ok():
                 return self._deny()
-            return self._static("index.html", token=True)
+            # Токен в разметке — только при валидном доступе (cookie или заголовок).
+            # Аноним получает ту же страницу без meta-токена: UI покажет вход.
+            if self._authorized():
+                return self._static("index.html", token=True)
+            return self._static("index.html")
         if path in ("/app.js", "/i18n.js", "/style.css", "/favicon.svg"):
             return self._static(path)
         if path == "/api/state":
@@ -387,6 +422,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._json({"models": [], "error": str(exc)})
         if path == "/api/sessions":
+            query = parse_qs(urlsplit(self.path).query)
+            q = (query.get("q") or [""])[0].strip()
+            if q:
+                return self._json({"sessions": APP.store.search(q), "query": q})
             return self._json({"sessions": APP.store.list()})
 
         if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
@@ -447,6 +486,10 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self) -> None:
         path = self.path.split("?")[0]
         parts = [p for p in path.split("/") if p]
+
+        # Вход без токена: единственный POST, которому авторизация не нужна.
+        if path == "/api/login":
+            return self._login()
 
         rejected = self._post_allowed()
         if rejected:

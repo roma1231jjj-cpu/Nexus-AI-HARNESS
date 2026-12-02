@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import subprocess
 import time
 import urllib.error
@@ -233,6 +232,7 @@ def _apply_release() -> dict[str, Any]:
     digest = str(asset.get("digest") or "").lower()
     hasher = hashlib.sha256()
     total = 0
+
     def drop() -> None:
         try:
             target.unlink(missing_ok=True)

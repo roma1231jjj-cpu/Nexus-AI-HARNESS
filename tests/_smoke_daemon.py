@@ -1,5 +1,14 @@
 from __future__ import annotations
-import json, os, re, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO = Path(r"E:\Nexus-AI-HARNESS")
@@ -8,6 +17,7 @@ port = 8897
 env = dict(os.environ, NEXUS_ROOT=str(root), PYTHONIOENCODING="utf-8")
 proc = subprocess.Popen([sys.executable, "-u", "run.py", str(port)], cwd=REPO, env=env,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
 
 def wait_port() -> None:
     deadline = time.time() + 20
@@ -21,6 +31,7 @@ def wait_port() -> None:
             time.sleep(0.2)
     raise SystemExit("port timeout")
 
+
 def get(path: str, headers: dict[str, str] | None = None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {})
     try:
@@ -29,37 +40,78 @@ def get(path: str, headers: dict[str, str] | None = None):
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers), exc.read().decode("utf-8")
 
+
 def post(path: str, data: dict, headers: dict[str, str] | None = None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                                  data=json.dumps(data).encode(), method="POST",
                                  headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read().decode("utf-8")
+            return resp.status, dict(resp.headers), resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8")
+        return exc.code, dict(exc.headers), exc.read().decode("utf-8")
+
 
 try:
     wait_port()
+    # 1. аноним: страница без meta-токена, API закрыт
     status, headers, page = get("/")
-    match = re.search(r'name="nexus-token" content="([^"]+)"', page)
-    assert status == 200 and match, (status, page[:100])
-    token = match.group(1)
+    assert status == 200, status
+    assert not re.search(r'name="nexus-token"', page), "анониму ушёл meta-токен"
     assert "set-cookie" not in {k.lower() for k in headers}, headers
     status, _, _ = get("/api/state")
     assert status == 401, status
+
+    token = (root / "data" / "token").read_text(encoding="utf-8").strip()
     status, _, _ = get(f"/api/state?token={token}")
+    assert status == 401, "токен не должен приниматься из query"
+    status, _, _ = get("/api/sessions/nope/events?token=" + token)
+    assert status == 401, "SSE не должен принимать токен из query"
+
+    # 2. вход по токену: cookie HttpOnly, страница теперь с meta-токеном
+    status, _, _ = post("/api/login", {"token": "wrong-token"})
     assert status == 401, status
+    status, headers, body = post("/api/login", {"token": token})
+    assert status == 200 and "nx_token=" in (headers.get("Set-Cookie") or ""), (status, headers)
+    cookie = headers["Set-Cookie"].split(";")[0]
+    auth = {"Cookie": cookie}
+
+    status, _, body = get("/api/state", auth)
+    assert status == 200 and json.loads(body)["version"], (status, body[:100])
+    state = json.loads(body)
+    status, _, page = get("/", auth)
+    match = re.search(r'name="nexus-token" content="([^"]+)"', page)
+    assert status == 200 and match, (status, "нет meta-токена для авторизованного")
+    assert match.group(1) == token, "meta-токен не совпадает с токеном демона"
+
+    # заголовок X-Nexus-Token по-прежнему работает (curl/CLI)
     status, _, body = get("/api/state", {"X-Nexus-Token": token})
     assert status == 200 and json.loads(body)["version"], (status, body[:100])
-    status, _ = post("/api/config", {"workspace": str(root / "ws")})
+
+    status, _, _ = post("/api/config", {"workspace": str(root / "ws")})
     assert status == 401, status
-    status, _ = post("/api/config", {"workspace": str(root / "ws")},
-                     {"X-Nexus-Token": token, "Origin": "http://evil.example"})
+    status, _, _ = post("/api/config", {"workspace": str(root / "ws")},
+                        {"X-Nexus-Token": token, "Origin": "http://evil.example"})
     assert status == 403, status
-    status, _, _ = get(f"/api/sessions/nope/events?token={token}")
+    status, _, _ = get("/api/sessions/nope/events", auth)
     assert status == 404, status
-    print("SMOKE OK", {"token_len": len(token), "version": json.loads(body)["version"]})
+
+    # 3. секреты не уходят ни в state, ни в конфиг на диске
+    providers = dict(state["config"].get("providers") or {})
+    # base_url на закрытом порту: /api/state после сохранения дёргает провайдеров
+    providers["leak"] = {"kind": "openai", "base_url": "http://127.0.0.1:9/v1",
+                         "model": "m", "api_key": "sk-secret-123"}
+    status, _, body = post("/api/config", {"providers": providers}, auth)
+    assert status == 200, status
+    state = json.loads(body)
+    leaked = (state["config"].get("providers") or {}).get("leak") or {}
+    assert "api_key" not in leaked, leaked
+    saved = json.loads((root / "data" / "config.local.json").read_text(encoding="utf-8"))
+    saved_leak = (saved.get("providers") or {}).get("leak") or {}
+    assert "api_key" not in saved_leak, saved_leak
+    assert saved_leak.get("model") == "m", saved_leak
+
+    print("SMOKE OK", {"token_len": len(token), "version": state["version"]})
 finally:
     proc.terminate()
     try:

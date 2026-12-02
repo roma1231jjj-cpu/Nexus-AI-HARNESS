@@ -108,6 +108,7 @@ class Store:
             summary = self._summary_of(path, data)
             self._cache(str(path), (stat.st_mtime_ns, stat.st_size, dict(summary)))
             items.append(summary)
+
         def stamp(item: dict[str, Any]) -> float:
             try:
                 value = float(item.get("updated") or 0)
@@ -118,6 +119,56 @@ class Store:
         # Повреждённый updated не должен ронять весь список сессий.
         items.sort(key=stamp, reverse=True)
         return items
+
+    def search(self, query: str, limit: int = 40, scan_limit: int = 200) -> list[dict[str, Any]]:
+        """Поиск по названиям и содержимому сообщений сессий.
+
+        Свежие сессии идут первыми (list уже отсортирован); содержимое читаем
+        только до первого совпадения и не дальше scan_limit файлов.
+        """
+        needle = " ".join(str(query or "").split()).lower()
+        if not needle:
+            return self.list()
+        results: list[dict[str, Any]] = []
+        for item in self.list()[:scan_limit]:
+            session_id = str(item.get("id") or "")
+            row = dict(item)
+            title = " ".join(str(item.get("title") or "").split()).lower()
+            if needle in title:
+                results.append(row)
+            else:
+                snippet = self._match_text(session_id, needle)
+                if snippet is None:
+                    continue
+                if snippet:
+                    row["snippet"] = snippet
+                results.append(row)
+            if len(results) >= limit:
+                break
+        return results
+
+    def _match_text(self, session_id: str, needle: str) -> str | None:
+        """Фрагмент вокруг первого совпадения или None, если не найдено."""
+        session = self.get(session_id)
+        if not isinstance(session, dict):
+            return None
+        texts: list[str] = []
+        for msg in session.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            for part in msg.get("parts") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    texts.append(str(part.get("text") or ""))
+                elif part.get("type") == "tool_result":
+                    texts.append(str(part.get("output") or ""))
+        hay = "\n".join(texts).lower()
+        pos = hay.find(needle)
+        if pos < 0:
+            return None
+        start = max(0, pos - 60)
+        return " ".join(hay[start:pos + 90].split())
 
     def create(self, title: str = "") -> dict[str, Any]:
         clean = " ".join(str(title or "").split())[:200]

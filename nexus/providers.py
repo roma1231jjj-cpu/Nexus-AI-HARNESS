@@ -123,8 +123,13 @@ def stream(cfg: dict[str, Any], messages: list[dict[str, Any]],
 
     if not model:
         raise ProviderError("модель не выбрана")
+    try:
+        num_ctx = int(cfg.get("num_ctx") or 16384)
+    except (TypeError, ValueError, OverflowError):
+        num_ctx = 16384
+    num_ctx = max(1024, min(131072, num_ctx))
     if kind == "ollama":
-        yield from _stream_ollama(conf, model, messages, tools)
+        yield from _stream_ollama(conf, model, messages, tools, num_ctx)
     elif kind == "openai":
         yield from _stream_openai(conf, model, messages, tools)
     elif kind == "mock":
@@ -134,7 +139,7 @@ def stream(cfg: dict[str, Any], messages: list[dict[str, Any]],
 
 
 def _stream_ollama(conf: dict[str, Any], model: str, messages: list[dict[str, Any]],
-                   tools: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+                   tools: list[dict[str, Any]], num_ctx: int = 16384) -> Iterator[dict[str, Any]]:
     url = conf.get("base_url", "http://127.0.0.1:11434").rstrip("/") + "/api/chat"
     # Не выбрасываем tool_calls/role=tool: иначе модель не видит результаты
     # инструментов и многошаговый цикл превращается в галлюцинации.
@@ -193,7 +198,7 @@ def _stream_ollama(conf: dict[str, Any], model: str, messages: list[dict[str, An
         "model": model,
         "messages": ollama_messages,
         "stream": True,
-        "options": {"temperature": 0.4, "num_ctx": 16384},
+        "options": {"temperature": 0.4, "num_ctx": num_ctx},
     }
     if tools:
         payload["tools"] = tools

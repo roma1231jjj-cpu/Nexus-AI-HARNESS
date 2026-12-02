@@ -265,8 +265,12 @@ class Runner:
                 stream_error = ""
 
                 try:
-                    chat = [{"role": "system", "content": config.system_prompt(cfg)}]
-                    chat += protocol.to_chat(session["messages"][:-1])
+                    system_text = config.system_prompt(cfg)
+                    # История не должна вылезать за окно модели: бюджет считаем
+                    # от num_ctx (конфиг), а не от зашитого лимита.
+                    max_chars = protocol.history_max_chars(cfg.get("num_ctx"), len(system_text))
+                    chat = [{"role": "system", "content": system_text}]
+                    chat += protocol.to_chat(session["messages"][:-1], max_chars=max_chars)
                     for event in _iter_stoppable(
                         providers.stream(cfg, chat, tools.schemas()),
                         self.bus.stop_signal(session_id),
@@ -378,7 +382,7 @@ class Runner:
                         try:
                             self.store.save(session)
                             self.bus.emit(session_id, {"type": "approval", "call_id": call["id"],
-                                                        "tool": name, "input": args})
+                                                       "tool": name, "input": args})
                             decision = self.bus.ask(session_id, call["id"])
                         finally:
                             # Даже сбой сохранения/ожидания не должен оставлять

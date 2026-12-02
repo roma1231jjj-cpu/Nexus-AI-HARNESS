@@ -19,7 +19,6 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 from nexus import cli, config, protocol, safety, store, tools, training
-from nexus.hooks import Hooks
 from nexus.mcp import McpError, McpServer
 
 
@@ -38,7 +37,6 @@ class SafetyTests(unittest.TestCase):
         ):
             self.assertTrue(safety.is_dangerous(command), command)
 
-
     def test_dangerous_commands_bypasses(self) -> None:
         # S6: обходы фильтра, которые находил аудит
         for command in (
@@ -54,7 +52,7 @@ class SafetyTests(unittest.TestCase):
 
     def test_echo_format_is_not_dangerous(self) -> None:
         self.assertFalse(safety.is_dangerous("echo format"))
-        self.assertFalse(safety.is_dangerous("python -c \"print(1)\"") )
+        self.assertFalse(safety.is_dangerous("python -c \"print(1)\""))
         self.assertFalse(safety.is_dangerous("cmd /c echo format"))
 
 
@@ -82,6 +80,89 @@ class ConfigTests(unittest.TestCase):
         browser = config._normalize({"browser": {"isolated": "false", "headless": "true"}})
         self.assertIs(browser["browser"]["isolated"], False)
         self.assertIs(browser["browser"]["headless"], False)
+
+
+class ConfigSecretsTests(unittest.TestCase):
+    def test_provider_fields_whitelisted_on_save(self) -> None:
+        cfg = config._normalize({"providers": {
+            "x": {"kind": "openai", "base_url": "http://x/v1", "model": "m",
+                  "label": "X", "api_key_env": "X_KEY",
+                  "api_key": "sk-secret", "junk": "value"}}})
+        provider = cfg["providers"]["x"]
+        self.assertNotIn("api_key", provider)
+        self.assertNotIn("junk", provider)
+        self.assertEqual(provider["kind"], "openai")
+        self.assertEqual(provider["api_key_env"], "X_KEY")
+
+    def test_public_config_masks_secrets(self) -> None:
+        cfg = {"mode": "plan", "access_token": "abc",
+               "providers": {"x": {"label": "x", "api_key": "sk-1"}},
+               "mcp": {"servers": {"s": {"command": ["x"], "password": "p"}}}}
+        pub = config.public_config(cfg)
+        self.assertEqual(pub["providers"]["x"]["api_key"], "***")
+        self.assertEqual(pub["mcp"]["servers"]["s"]["password"], "***")
+        self.assertEqual(pub["access_token"], "***")
+        self.assertEqual(pub["mode"], "plan")
+        self.assertEqual(pub["providers"]["x"]["label"], "x")
+        # исходный конфиг не тронут
+        self.assertEqual(cfg["providers"]["x"]["api_key"], "sk-1")
+
+    def test_num_ctx_validated(self) -> None:
+        self.assertEqual(config._normalize({})["num_ctx"], 16384)
+        self.assertEqual(config._normalize({"num_ctx": 999999})["num_ctx"], 16384)
+        self.assertEqual(config._normalize({"num_ctx": 5})["num_ctx"], 16384)
+        self.assertEqual(config._normalize({"num_ctx": "2048"})["num_ctx"], 2048)
+        self.assertEqual(config._normalize({"num_ctx": "abc"})["num_ctx"], 16384)
+        self.assertEqual(config._normalize({"num_ctx": True})["num_ctx"], 16384)
+
+
+class HistoryBudgetTests(unittest.TestCase):
+    def test_budget_scales_with_window(self) -> None:
+        small = protocol.history_max_chars(4096, 1000)
+        big = protocol.history_max_chars(65536, 1000)
+        self.assertGreater(big, small)
+        # четверть окна резервируется под ответ
+        self.assertLessEqual(small, int(4096 * 0.75 * protocol.CHARS_PER_TOKEN))
+        self.assertGreaterEqual(small, 2000, "минимальный бюджет всё же есть")
+        self.assertGreaterEqual(protocol.history_max_chars("мусор", 0), 2000)
+
+    def test_to_chat_respects_char_budget(self) -> None:
+        messages = []
+        for i in range(6):
+            messages.append({"role": "user",
+                             "parts": [{"type": "text", "text": f"u{i}" + "x" * 500}]})
+            messages.append({"role": "assistant",
+                             "parts": [{"type": "text", "text": "a" * 1200}]})
+        budget = 3000
+        chat = protocol.to_chat(messages, max_chars=budget)
+        total = sum(len(m.get("content") or "") for m in chat)
+        self.assertLessEqual(total, budget + 200, "история не должна вылезать из бюджета")
+        # последнее пользовательское сообщение сохранено
+        self.assertTrue(any("u5" in str(m.get("content")) for m in chat))
+        self.assertFalse(any("u0" in str(m.get("content")) for m in chat))
+
+
+class StoreSearchTests(unittest.TestCase):
+    def test_search_by_title_and_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            alpha = s.create("Дроби 6 класс")
+            beta = s.create("Отчёт")
+            beta["messages"] = [{"role": "assistant", "parts": [
+                {"type": "text", "text": "внутри упомянут квантовый фазовый переход"}]}]
+            s.save(beta)
+            alpha["messages"] = [{"role": "user", "parts": [
+                {"type": "text", "text": "обычный текст"}]}]
+            s.save(alpha)
+
+            self.assertEqual([r["id"] for r in s.search("дроби")], [alpha["id"]])
+            hits = s.search("квантовый")
+            self.assertEqual([r["id"] for r in hits], [beta["id"]])
+            self.assertIn("квантовый", hits[0]["snippet"])
+            self.assertEqual(s.search(""), s.list())
+            self.assertEqual(s.search("нет-такого-слова-везде"), [])
+            self.assertTrue(s.delete(alpha["id"]))
+            self.assertTrue(s.delete(beta["id"]))
 
 
 class StoreTests(unittest.TestCase):
@@ -159,6 +240,34 @@ class ToolsTests(unittest.TestCase):
         (self.root / "b.txt").write_text("x", encoding="utf-8")
         with self.assertRaises(ValueError):
             tools._edit(self.ctx, "b.txt", None, "y")
+
+    def test_write_keeps_newlines(self) -> None:
+        path = self.root / "n.txt"
+        tools._write(self.ctx, "n.txt", "line1\nline2\r\nline3")
+        self.assertEqual(path.read_bytes(), b"line1\nline2\r\nline3")
+
+    def test_write_unescapes_literal_newlines(self) -> None:
+        # модель прислала content с заэкранированными \n — сохраняем переводы строк
+        path = self.root / "e.txt"
+        tools._write(self.ctx, "e.txt", "line1\\nline2\\nline3")
+        self.assertEqual(path.read_bytes(), b"line1\nline2\nline3")
+        # настоящий перевод строки в содержимом — не трогаем экранирование
+        path2 = self.root / "r.txt"
+        raw = r'print("hello\\nworld")'
+        tools._write(self.ctx, "r.txt", raw)
+        self.assertEqual(path2.read_bytes(), raw.encode("utf-8"))
+
+    def test_edit_unescapes_literal_newlines(self) -> None:
+        # в файле настоящие переводы строк, модель прислала old/new с литеральными \n
+        path = self.root / "m.txt"
+        path.write_text("a = 1\nb = 2\n", encoding="utf-8")
+        result = tools._edit(self.ctx, "m.txt", "a = 1\\nb = 2", "a = 10\\nb = 20")
+        self.assertIn("заменено", result)
+        self.assertEqual(path.read_text(encoding="utf-8"), "a = 10\nb = 20\n")
+        # обычная правка с настоящими \n работает как раньше
+        path.write_text("a = 1\nb = 2\n", encoding="utf-8")
+        self.assertIn("заменено", tools._edit(self.ctx, "m.txt", "a = 1\nb = 2", "a = 3\nb = 4"))
+        self.assertEqual(path.read_text(encoding="utf-8"), "a = 3\nb = 4\n")
 
 
 class TrainingTests(unittest.TestCase):
@@ -268,8 +377,6 @@ class McpTests(unittest.TestCase):
             with self.assertRaises(McpError):
                 server.start()
             self.assertIsNone(server.proc)
-
-
 
 
 class ProviderDeleteTests(unittest.TestCase):

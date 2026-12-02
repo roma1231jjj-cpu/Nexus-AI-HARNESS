@@ -127,9 +127,30 @@ def image_block(path: str) -> dict[str, Any] | None:
 
 MAX_HISTORY_MESSAGES = 120
 MAX_HISTORY_CHARS = 80_000
+# Русский текст: ~2–3 символа на токен. Берём 3 — завышенный бюджет
+# лучше тихой обрезки начала промпта моделью.
+CHARS_PER_TOKEN = 3.0
 
 
-def _history_suffix(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def history_max_chars(num_ctx: int, system_chars: int) -> int:
+    """Бюджет символов истории под окно num_ctx.
+
+    Четверть окна резервируется под ответ модели, остаток делится между
+    системным промптом и историей. Худший случай — русские токены по ~3 символа.
+    """
+    try:
+        num_ctx = int(num_ctx)
+    except (TypeError, ValueError, OverflowError):
+        num_ctx = 16384
+    num_ctx = max(1024, min(131072, num_ctx))
+    reply_tokens = max(1024, num_ctx // 4)
+    available = num_ctx - reply_tokens
+    budget = int(available * CHARS_PER_TOKEN) - max(0, int(system_chars))
+    return max(2000, budget)
+
+
+def _history_suffix(messages: list[dict[str, Any]], max_messages: int = MAX_HISTORY_MESSAGES,
+                    max_chars: int = MAX_HISTORY_CHARS) -> list[dict[str, Any]]:
     """Оставить последние ходы, начиная с границы пользователя.
 
     Контекст модели не должен расти бесконечно: длинная сессия с десятками
@@ -149,25 +170,26 @@ def _history_suffix(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     suffix = [0] * (len(messages) + 1)
     for i in range(len(messages) - 1, -1, -1):
         suffix[i] = suffix[i + 1] + sizes[i]
-    if len(messages) <= MAX_HISTORY_MESSAGES and suffix[0] <= MAX_HISTORY_CHARS:
+    if len(messages) <= max_messages and suffix[0] <= max_chars:
         return messages
     user_indices = [i for i, m in enumerate(messages)
                     if isinstance(m, dict) and m.get("role") == "user"]
     if not user_indices:
-        return messages[-MAX_HISTORY_MESSAGES:]
+        return messages[-max_messages:]
     for start in user_indices:
         count = len(messages) - start
-        if count <= MAX_HISTORY_MESSAGES and suffix[start] <= MAX_HISTORY_CHARS:
+        if count <= max_messages and suffix[start] <= max_chars:
             return messages[start:]
     # Текущий ход сам больше лимита: лучше отправить его, чем пустую историю.
     return messages[user_indices[-1]:]
 
 
-def to_chat(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def to_chat(messages: list[dict[str, Any]], *, max_messages: int = MAX_HISTORY_MESSAGES,
+            max_chars: int = MAX_HISTORY_CHARS) -> list[dict[str, Any]]:
     """Свести parts в плоский формат chat-API (OpenAI/Ollama-совместимый)."""
     out: list[dict[str, Any]] = []
     image_paths: list[str] = []
-    for msg in _history_suffix(messages):
+    for msg in _history_suffix(messages, max_messages, max_chars):
         if not isinstance(msg, dict):
             continue
         role = msg.get("role")
