@@ -185,6 +185,12 @@ def _unescape_lines(value: str, min_hits: int = 2) -> str:
         return value
     if value.count("\\n") + value.count("\\r") < min_hits:
         return value
+    # Однострочный код с литеральными \n не должен становиться многострочным:
+    # подряд идущие литеральные \n (text.split("\\n\\n"), RX = re.compile("\\n\\n"))
+    # — это шаблон/разделитель, а кавычки и скобки — признак кода.
+    if ("\\n\\n" in value or "\\r\\r" in value or "\\r\\n\\r\\n" in value
+            or any(ch in value for ch in "\"'()[]{}")):
+        return value
     value = value.replace("\\r\\n", "\n").replace("\\r", "\n").replace("\\n", "\n")
     value = value.replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
     return value

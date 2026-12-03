@@ -8,24 +8,40 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-REPO = Path(r"E:\Nexus-AI-HARNESS")
+REPO = Path(__file__).resolve().parents[1]
 root = Path(tempfile.mkdtemp(prefix="nexus-smoke-"))
 port = 8897
+# Секрет в env MCP-сервера не должен уйти в /api/state (маскирование
+# рекурсивно), а недоступный MCP-сервер не должен держать старт демона.
+(root / "data").mkdir(parents=True, exist_ok=True)
+(root / "data" / "config.local.json").write_text(json.dumps({
+    "mcp": {"servers": {
+        "leaksvc": {"command": ["no-such-mcp-cmd"], "enabled": False,
+                    "env": {"GITHUB_TOKEN": "ghp-smoke-leak-token"}},
+        "hANGsvc": {"command": [sys.executable, "-c", "import time; time.sleep(120)"],
+                    "enabled": True},
+    }},
+}, ensure_ascii=False), encoding="utf-8")
+started_at = time.time()
+port_ready_at = 0.0
 env = dict(os.environ, NEXUS_ROOT=str(root), PYTHONIOENCODING="utf-8")
 proc = subprocess.Popen([sys.executable, "-u", "run.py", str(port)], cwd=REPO, env=env,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
 def wait_port() -> None:
+    global port_ready_at
     deadline = time.time() + 20
     while time.time() < deadline:
         if proc.poll() is not None:
             raise SystemExit("daemon exited: " + (proc.stderr.read() if proc.stderr else ""))
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                port_ready_at = time.time()
                 return
         except OSError:
             time.sleep(0.2)
@@ -54,6 +70,10 @@ def post(path: str, data: dict, headers: dict[str, str] | None = None):
 
 try:
     wait_port()
+    # 0. недоступный MCP-сервер не держит старт: порт открыт быстро
+    startup = port_ready_at - started_at
+    assert startup < 10, f"демон стартовал {startup:.1f} с — MCP блокирует запуски"
+
     # 1. аноним: страница без meta-токена, API закрыт
     status, headers, page = get("/")
     assert status == 200, status
@@ -69,7 +89,19 @@ try:
     assert status == 401, "SSE не должен принимать токен из query"
 
     # 2. вход по токену: cookie HttpOnly, страница теперь с meta-токеном
+    # не-ASCII токен должен давать 401, а не 500 (compare_digest на str падает)
     status, _, _ = post("/api/login", {"token": "wrong-token"})
+    assert status == 401, status
+    status, _, _ = post("/api/login", {"token": "неверный"})
+    assert status == 401, status
+    status, _, _ = post("/api/login", {"token": "日本語"})
+    assert status == 401, status
+    # заголовок с не-ASCII (в сокет уходят UTF-8 байты): 401, WSGI не роняет
+    mojibake = "日本語".encode("utf-8").decode("latin-1")
+    status, _, _ = get("/api/state", {"X-Nexus-Token": mojibake})
+    assert status == 401, status
+    status, _, _ = get("/api/state",
+                       {"X-Nexus-Token": "неверный".encode("utf-8").decode("latin-1")})
     assert status == 401, status
     status, headers, body = post("/api/login", {"token": token})
     assert status == 200 and "nx_token=" in (headers.get("Set-Cookie") or ""), (status, headers)
@@ -79,6 +111,8 @@ try:
     status, _, body = get("/api/state", auth)
     assert status == 200 and json.loads(body)["version"], (status, body[:100])
     state = json.loads(body)
+    # 2b. секрет из env MCP-сервера не должен уйти в state ни в каком виде
+    assert "ghp-smoke-leak-token" not in body, body[:500]
     status, _, page = get("/", auth)
     match = re.search(r'name="nexus-token" content="([^"]+)"', page)
     assert status == 200 and match, (status, "нет meta-токена для авторизованного")
@@ -95,6 +129,12 @@ try:
     assert status == 403, status
     status, _, _ = get("/api/sessions/nope/events", auth)
     assert status == 404, status
+
+    # 2c. поиск: длинная строка обрезается, а не отражается целиком
+    big_q = "x" * 50000
+    status, _, body = get("/api/sessions?q=" + urllib.parse.quote(big_q), auth)
+    assert status == 200, status
+    assert len(json.loads(body)["query"]) <= 200, len(json.loads(body)["query"])
 
     # 3. секреты не уходят ни в state, ни в конфиг на диске
     providers = dict(state["config"].get("providers") or {})
@@ -113,11 +153,12 @@ try:
 
     print("SMOKE OK", {"token_len": len(token), "version": state["version"]})
 finally:
-    proc.terminate()
+    # taskkill /T: вместе с демоном гасим и его MCP-детей (hANGsvc спит 120 с)
+    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        proc.terminate()
         proc.wait(timeout=5)
     if proc.stdout:
         err = proc.stderr.read() if proc.stderr else ""

@@ -338,8 +338,10 @@ class McpHub:
         self.servers: dict[str, McpServer] = {}
         self.registered: list[str] = []
 
-    def connect(self) -> list[dict[str, str]]:
-        status = []
+    def connect(self, progress: Any = None) -> list[dict[str, Any]]:
+        """Подключает серверы по очереди; progress (если задан) получает строку
+        статуса сразу после каждого сервера — демон не ждёт всех до конца."""
+        status: list[dict[str, Any]] = []
         for name, spec in self.specs.items():
             if not isinstance(spec, dict) or spec.get("enabled") is False:
                 continue
@@ -348,10 +350,16 @@ class McpHub:
                 server.start()
             except Exception as exc:  # noqa: BLE001
                 server.error = str(exc)
-                status.append({"name": name, "ok": False, "error": str(exc)})
-                continue
-            self.servers[name] = server
-            status.append({"name": name, "ok": True, "tools": len(server.tools)})
+                row: dict[str, Any] = {"name": name, "ok": False, "error": str(exc)}
+            else:
+                self.servers[name] = server
+                row = {"name": name, "ok": True, "tools": len(server.tools)}
+            status.append(row)
+            if progress is not None:
+                try:
+                    progress(dict(row))
+                except Exception:  # noqa: BLE001
+                    pass
         return status
 
     def register(self, tools_module: Any) -> list[str]:

@@ -19,7 +19,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 from nexus import cli, config, protocol, safety, store, tools, training
-from nexus.mcp import McpError, McpServer
+from nexus.mcp import McpError, McpHub, McpServer
 
 
 class SafetyTests(unittest.TestCase):
@@ -422,6 +422,115 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     module._safe_extract(bundle, root)
             self.assertFalse((Path(tmp) / "escape.txt").exists())
+
+
+class TokenCompareTests(unittest.TestCase):
+    """N1: не-ASCII токен должен давать 401, а не TypeError → 500."""
+
+    def test_non_ascii_token_does_not_crash(self) -> None:
+        from nexus import daemon
+        self.assertTrue(daemon._token_equal(daemon.TOKEN))
+        # заголовок: http.server декодирует байты как latin-1
+        header_mojibake = "日本語".encode("utf-8").decode("latin-1")
+        self.assertFalse(daemon._token_equal(header_mojibake))
+        # тело login: настоящий юникод из JSON
+        self.assertFalse(daemon._token_equal("неверный"))
+        self.assertFalse(daemon._token_equal("日本語"))
+        self.assertFalse(daemon._token_equal(""))
+
+    def test_app_reports_mcp_status_list(self) -> None:
+        # N4: статус MCP живёт в фоне и всегда список, /api/state не падает
+        from nexus import daemon
+        self.assertIsInstance(daemon.APP.mcp_status, list)
+
+
+class PublicConfigNestedTests(unittest.TestCase):
+    """N2: маскирование секретов на любой глубине (env MCP-серверов и т.п.)."""
+
+    def test_masks_nested_env_and_lists(self) -> None:
+        cfg = {
+            "mcp": {"servers": {"gh": {
+                "command": ["x"],
+                "env": {"GITHUB_TOKEN": "ghp_x", "API_SECRET_KEY": "s3cret",
+                        "HOME": "/home/x"},
+            }}},
+            "providers": {"a": {"kind": "openai", "api_key": "sk",
+                                "api_key_env": "DEEPSEEK_API_KEY"}},
+            "odd": [{"password": "p"}, {"name": "ok"}],
+        }
+        out = config.public_config(cfg)
+        env = out["mcp"]["servers"]["gh"]["env"]
+        self.assertEqual(env["GITHUB_TOKEN"], "***")
+        self.assertEqual(env["API_SECRET_KEY"], "***")
+        self.assertEqual(env["HOME"], "/home/x")
+        self.assertEqual(out["providers"]["a"]["api_key"], "***")
+        # api_key_env — имя переменной окружения, а не секрет
+        self.assertEqual(out["providers"]["a"]["api_key_env"], "DEEPSEEK_API_KEY")
+        self.assertEqual(out["odd"][0]["password"], "***")
+        self.assertEqual(out["odd"][1], {"name": "ok"})
+        # исходный конфиг не тронут
+        self.assertEqual(cfg["mcp"]["servers"]["gh"]["env"]["GITHUB_TOKEN"], "ghp_x")
+
+
+class UnescapeCodeTests(unittest.TestCase):
+    """N3: однострочный код с литеральными \n не разворачивается."""
+
+    def test_code_with_literal_newlines_stays_intact(self) -> None:
+        for code in ('text.split("\\n\\n")', 'RX = re.compile("\\n\\n")'):
+            self.assertEqual(tools._unescape_lines(code), code, code)
+
+    def test_real_multiline_text_still_unescapes(self) -> None:
+        self.assertEqual(tools._unescape_lines("один\\nдва\\nтри"), "один\nдва\nтри")
+
+    def test_fs_write_keeps_code_one_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx = tools.Ctx(root, None, {})
+            code = 'text.split("\\n\\n")'
+            tools._write(ctx, "code.py", code)
+            self.assertEqual((root / "code.py").read_text(encoding="utf-8"), code)
+
+
+class StoreSearchCacheTests(unittest.TestCase):
+    """N6: кэш текста сессий по mtime не должен отдавать устаревший результат."""
+
+    def test_cache_invalidates_after_save_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            a = s.create("cache test")
+            a["messages"] = [{"role": "user", "parts": [
+                {"type": "text", "text": "редкое-слово-внутри"}]}]
+            s.save(a)
+            self.assertEqual([r["id"] for r in s.search("редкое-слово-внутри")], [a["id"]])
+            a["messages"] = [{"role": "user", "parts": [
+                {"type": "text", "text": "уже без него"}]}]
+            s.save(a)
+            self.assertEqual(s.search("редкое-слово-внутри"), [])
+            self.assertEqual([r["id"] for r in s.search("уже без него")], [a["id"]])
+            s.delete(a["id"])
+            self.assertIsNone(s._session_text(a["id"]))
+
+
+class McpProgressTests(unittest.TestCase):
+    """N4: connect умеет отчитываться по мере готовности каждого сервера."""
+
+    def test_connect_reports_each_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(__file__).with_name("fake_mcp.py")
+            hub = McpHub({"servers": {
+                "good": {"command": [sys.executable, "-u", str(fake)]},
+                "bad": {"command": [sys.executable, "-c", "raise SystemExit(3)"]},
+            }}, Path(tmp))
+            seen: list[dict] = []
+            try:
+                status = hub.connect(progress=seen.append)
+            finally:
+                hub.close()
+            rows = {row["name"]: row for row in status}
+            self.assertTrue(rows["good"]["ok"])
+            self.assertFalse(rows["bad"]["ok"])
+            self.assertEqual(len(seen), 2)
+            self.assertEqual({row["name"] for row in seen}, {"good", "bad"})
 
 
 if __name__ == "__main__":

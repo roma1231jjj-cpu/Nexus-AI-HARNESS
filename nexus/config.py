@@ -125,21 +125,43 @@ def _is_secret_field(field: str) -> bool:
     return name.endswith(("_key", "_token", "_secret", "_password"))
 
 
+_SECRET_KEY_MARKS = ("token", "secret", "password", "key")
+# Ключи с «key» в имени, которые секретом не являются.
+_SECRET_KEY_ALLOW = frozenset((
+    "keys", "hotkey", "hotkeys", "keyboard", "keymap", "keymaps",
+    "keybinding", "keybindings", "api_key_env",
+))
+
+
+def _is_secret_like_key(key: str) -> bool:
+    """Широкая проверка для вложенных словарей (env MCP-серверов и т.п.):
+    TOKEN/SECRET/PASSWORD/KEY в имени поля не уходят в /api/state."""
+    name = str(key).strip().lower()
+    if _is_secret_field(name) or name in _SECRET_KEY_ALLOW:
+        return _is_secret_field(name)
+    return any(mark in name for mark in _SECRET_KEY_MARKS)
+
+
+def _mask_tree(node: Any, depth: int = 0) -> Any:
+    if depth > 50:
+        return node
+    if isinstance(node, dict):
+        masked: dict = {}
+        for key, value in node.items():
+            if _is_secret_like_key(key) and value not in ("", None):
+                masked[key] = "***"
+            else:
+                masked[key] = _mask_tree(value, depth + 1)
+        return masked
+    if isinstance(node, list):
+        return [_mask_tree(item, depth + 1) for item in node]
+    return node
+
+
 def public_config(cfg: dict) -> dict:
-    """Копия конфига без секретов: она уходит в UI через /api/state."""
-    out = copy.deepcopy(cfg)
-    buckets = [out]
-    providers = out.get("providers")
-    if isinstance(providers, dict):
-        buckets.extend(conf for conf in providers.values() if isinstance(conf, dict))
-    mcp = out.get("mcp")
-    if isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict):
-        buckets.extend(conf for conf in mcp["servers"].values() if isinstance(conf, dict))
-    for bucket in buckets:
-        for field in list(bucket):
-            if _is_secret_field(field) and bucket[field] not in ("", None):
-                bucket[field] = "***"
-    return out
+    """Копия конфига без секретов (на любой глубине: env MCP-серверов и т.п.):
+    она уходит в UI через /api/state."""
+    return _mask_tree(copy.deepcopy(cfg))
 
 
 def _merge(base: dict, extra: dict, _depth: int = 0) -> dict:

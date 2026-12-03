@@ -29,6 +29,7 @@ from .version import VERSION
 UI_DIR = config.UI_DIR
 MAX_BODY = 24 * 1024 * 1024
 MAX_MESSAGE_CHARS = 200_000
+SEARCH_QUERY_LIMIT = 200
 
 
 def _token() -> str:
@@ -71,6 +72,23 @@ def _login_cookie(max_age: int = 60 * 60 * 24 * 365) -> str:
     return f"{COOKIE}={TOKEN}; Path=/; HttpOnly; SameSite=Strict{lifetime}"
 
 
+def _token_equal(supplied: str) -> bool:
+    """Сравнение токена в байтах.
+
+    hmac.compare_digest() на не-ASCII строках кидает TypeError: «неверный»,
+    «日本語» в заголовке/cookie/теле login давали 500 вместо 401. Заголовки
+    http.server декодирует как latin-1 — сначала возвращаем исходные байты,
+    настоящий юникод из JSON-тела кодируем в UTF-8.
+    """
+    if not supplied:
+        return False
+    try:
+        data = supplied.encode("latin-1")
+    except UnicodeEncodeError:
+        data = supplied.encode("utf-8", "replace")
+    return hmac.compare_digest(data, TOKEN.encode("utf-8"))
+
+
 def _config_stamp() -> tuple[tuple[str, int, int], ...]:
     stamp = []
     for path in (config.CONFIG_PATH, config.LEGACY_CONFIG):
@@ -92,13 +110,48 @@ class App:
         self.hooks = Hooks(Path(self.cfg.get("hooks_file") or (config.DATA / "hooks.json")),
                            Path(self.cfg.get("workspace") or config.WORKSPACE))
         self.mcp = McpHub(self.cfg.get("mcp", {}), config.DATA / "logs")
-        self.mcp_status = self.mcp.connect()
-        self.mcp.register(tools)
+        # MCP-серверы (особенно недоступные — 30 с таймаут) не должны держать
+        # старт демона: подключаем в фоне, статус обновляется по мере готовности,
+        # порт слушается сразу.
+        self._mcp_lock = threading.Lock()
+        self._mcp_closed = threading.Event()
+        self.mcp_status: list[dict[str, Any]] = [
+            {"name": name, "ok": False, "connecting": True}
+            for name, spec in self.mcp.specs.items()
+            if isinstance(spec, dict) and spec.get("enabled") is not False
+        ]
         self.runner = Runner(self.store, self.bus, self.hub, self.hooks)
         self._lock = threading.Lock()
+        threading.Thread(target=self._mcp_worker, daemon=True, name="nexus-mcp").start()
         self.update_state: dict[str, Any] = {"ok": False, "code": "ev.updatePending", "vars": {},
                                              "reason": "проверка ещё не шла"}
         threading.Thread(target=self._update_worker, daemon=True, name="nexus-update").start()
+
+    def _mcp_worker(self) -> None:
+        def progress(row: dict[str, Any]) -> None:
+            with self._mcp_lock:
+                self.mcp_status = [row if item.get("name") == row.get("name") else item
+                                   for item in self.mcp_status]
+
+        try:
+            status = self.mcp.connect(progress=progress)
+        except Exception as exc:  # noqa: BLE001
+            status = [{"name": "*", "ok": False, "error": f"{type(exc).__name__}: {exc}"}]
+        with self._mcp_lock:
+            self.mcp_status = status
+        if self._mcp_closed.is_set():
+            return
+        try:
+            self.mcp.register(tools)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close_mcp(self) -> None:
+        self._mcp_closed.set()
+        try:
+            self.mcp.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _update_worker(self) -> None:
         try:
@@ -259,12 +312,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         # Заголовок — для curl/CLI, cookie — для браузера (страница, SSE).
-        supplied = self.headers.get("X-Nexus-Token") or ""
-        if supplied and hmac.compare_digest(supplied, TOKEN):
+        if _token_equal(self.headers.get("X-Nexus-Token") or ""):
             return True
         for part in (self.headers.get("Cookie") or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == COOKIE and value and hmac.compare_digest(value, TOKEN):
+            if name == COOKIE and _token_equal(value):
                 return True
         return False
 
@@ -340,7 +392,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self._json({"error": str(exc), "code": "ev.badBody", "vars": {}}, 400)
         supplied = str(body.get("token") or "")
-        if not supplied or not hmac.compare_digest(supplied, TOKEN):
+        if not _token_equal(supplied):
             self.close_connection = True
             return self._json({"error": "неверный токен", "code": "ev.unauthorized",
                                "vars": {}}, 401)
@@ -424,6 +476,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sessions":
             query = parse_qs(urlsplit(self.path).query)
             q = (query.get("q") or [""])[0].strip()
+            if len(q) > SEARCH_QUERY_LIMIT:
+                q = q[:SEARCH_QUERY_LIMIT]
             if q:
                 return self._json({"sessions": APP.store.search(q), "query": q})
             return self._json({"sessions": APP.store.list()})
@@ -729,10 +783,7 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
         _daemon_log(f"не удалось занять {host}:{port}: {exc}")
         # App уже мог поднять MCP и Playwright: занятый порт не должен
         # оставлять их сиротами.
-        try:
-            APP.mcp.close()
-        except Exception:  # noqa: BLE001
-            pass
+        APP.close_mcp()
         try:
             APP.hub.stop()
         except Exception:  # noqa: BLE001
@@ -752,10 +803,7 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
         server.server_close()
         _daemon_log("остановлен")
         # MCP-серверы и Playwright — отдельные процессы; не оставляем сиротами.
-        try:
-            APP.mcp.close()
-        except Exception as exc:  # noqa: BLE001
-            _daemon_log(f"ошибка закрытия MCP: {exc}")
+        APP.close_mcp()
         try:
             APP.hub.stop()
         except Exception as exc:  # noqa: BLE001

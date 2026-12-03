@@ -18,6 +18,8 @@ DEFAULT_TITLE = "Новая сессия"
 ID_RE = re.compile(r"^ses_[0-9a-f]{20}$")
 MAX_SESSION_BYTES = 32 * 1024 * 1024
 MAX_SUMMARY_CACHE = 512
+# Не кэшируем текст гигантских сессий — считаем на каждый поиск.
+MAX_TEXT_CACHE_ENTRY = 2 * 1024 * 1024
 
 
 class Store:
@@ -25,6 +27,8 @@ class Store:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self._summary: dict[str, tuple[int, int, dict[str, Any]]] = {}
+        # Кэш поиска: путь → (mtime_ns, size, текст в нижнем регистре).
+        self._text: dict[str, tuple[int, int, str]] = {}
 
     def _summary_of(self, path: Path, session: dict[str, Any]) -> dict[str, Any]:
         title = session.get("title") or "Без названия"
@@ -147,8 +151,22 @@ class Store:
                 break
         return results
 
-    def _match_text(self, session_id: str, needle: str) -> str | None:
-        """Фрагмент вокруг первого совпадения или None, если не найдено."""
+    def _session_text(self, session_id: str) -> str | None:
+        """Текст сообщений сессии в нижнем регистре, с кэшем по mtime: поиск
+        не должен перечитывать все файлы сессий на каждый запрос."""
+        path = self._path(session_id)
+        if path is None or path.is_symlink() or not path.exists():
+            return None
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        if stat.st_size > MAX_SESSION_BYTES:
+            return None
+        key = str(path)
+        cached = self._text.get(key)
+        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            return cached[2]
         session = self.get(session_id)
         if not isinstance(session, dict):
             return None
@@ -164,6 +182,19 @@ class Store:
                 elif part.get("type") == "tool_result":
                     texts.append(str(part.get("output") or ""))
         hay = "\n".join(texts).lower()
+        if key not in self._text and len(self._text) >= MAX_SUMMARY_CACHE:
+            oldest = next(iter(self._text), None)
+            if oldest is not None:
+                self._text.pop(oldest, None)
+        if len(hay) <= MAX_TEXT_CACHE_ENTRY:
+            self._text[key] = (stat.st_mtime_ns, stat.st_size, hay)
+        return hay
+
+    def _match_text(self, session_id: str, needle: str) -> str | None:
+        """Фрагмент вокруг первого совпадения или None, если не найдено."""
+        hay = self._session_text(session_id)
+        if hay is None:
+            return None
         pos = hay.find(needle)
         if pos < 0:
             return None
