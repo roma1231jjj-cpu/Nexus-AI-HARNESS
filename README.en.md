@@ -6,6 +6,15 @@
 
 ![Dark theme](docs/theme-dark.png)
 
+## What's new in 1.1.6
+
+- A token with Cyrillic or other non-ASCII characters no longer breaks authentication: the daemon replies 401 instead of crashing with 500.
+- `GET /api/state` masks secrets recursively — MCP server environment variables and configs never return real values.
+- MCP servers connect in the background: daemon startup is no longer blocked for 30 seconds waiting on an unresponsive server.
+- Session search is rate-limited and caches parsed sessions; `_unescape_lines` no longer mangles single-line code with literal `\n`.
+
+Full list — in [release-notes-1.1.6.md](release-notes-1.1.6.md).
+
 | Frost — white + blue | Graphite — graphite + mint |
 |---|---|
 | ![Light theme](docs/theme-light.png) | ![Graphite theme](docs/theme-graphite.png) |
@@ -66,8 +75,8 @@ Three builds, all with self-update:
 | Build | File | For whom |
 |---|---|---|
 | **Portable (single exe)** | `Nexus-AI-HARNESS.exe` | run it and work, data lives next to the file |
-| **Portable archive** | `Nexus-AI-HARNESS-1.1.5-portable.zip` | exe + README + LICENSE, unpack anywhere |
-| **Installer** | `Nexus-AI-HARNESS-Setup-1.1.5.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
+| **Portable archive** | `Nexus-AI-HARNESS-1.1.6-portable.zip` | exe + README + LICENSE, unpack anywhere |
+| **Installer** | `Nexus-AI-HARNESS-Setup-1.1.6.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
 
 Ready files: [releases](https://github.com/roma1231jjj-cpu/Nexus-AI-HARNESS/releases).
 
@@ -79,8 +88,8 @@ python packaging/build.py --clean
 
 ```
 dist/portable/Nexus-AI-HARNESS.exe
-dist/archive/Nexus-AI-HARNESS-1.1.5-portable.zip
-dist/setup/Nexus-AI-HARNESS-Setup-1.1.5.exe
+dist/archive/Nexus-AI-HARNESS-1.1.6-portable.zip
+dist/setup/Nexus-AI-HARNESS-Setup-1.1.6.exe
 build/            PyInstaller intermediates
 ```
 

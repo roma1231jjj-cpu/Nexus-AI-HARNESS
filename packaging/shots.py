@@ -28,7 +28,8 @@ from nexus.config import SESSIONS, WORKSPACE  # noqa: E402
 THEMES = [("dark", "theme-dark.png"), ("light", "theme-light.png"),
           ("graphite", "theme-graphite.png")]
 
-DEMO_ID = "ses_demo000000000000000000000"
+# id должен проходить валидацию Store: ses_ + 20 hex-символов.
+DEMO_ID = "ses_dededededededededede"
 
 DEMO_MESSAGES = [
     ("user", "Проверь папку проекта и скажи, что тут можно улучшить."),
@@ -85,6 +86,26 @@ def restore(backup: Path) -> None:
         shutil.copytree(backup, SESSIONS)
         shutil.rmtree(backup, ignore_errors=True)
 
+
+def authorize(page, base_url: str) -> None:
+    """Вход через /api/login: без cookie UI показывает форму входа вместо чата."""
+    token_file = ROOT / "data" / "token"
+    if not token_file.exists():
+        return
+    token = token_file.read_text(encoding="utf-8").strip()
+    if not token:
+        return
+    try:
+        response = page.request.post(
+            f"{base_url}/api/login",
+            data=json.dumps({"token": token}),
+            headers={"Content-Type": "application/json"},
+        )
+        if response.ok:
+            page.reload(wait_until="networkidle")
+            page.wait_for_timeout(600)
+    except Exception: # noqa: BLE001
+        pass
 
 def start_daemon(port: int) -> subprocess.Popen | None:
     if port_alive(port):
@@ -147,6 +168,7 @@ def main() -> int:
                                 device_scale_factor=1)
         page.goto(url, wait_until="networkidle")
         page.wait_for_timeout(1200)
+        authorize(page, url)
         # открываем демонстрационную сессию
         try:
             page.click(f"text={DEMO_MESSAGES[0][1][:32]}", timeout=4000)

@@ -6,6 +6,15 @@
 
 ![Тёмная тема](docs/theme-dark.png)
 
+## Что нового в 1.1.6
+
+- Токен с кириллицей и другими не-ASCII символами больше не ломает авторизацию: демон отвечает 401 вместо 500.
+- `GET /api/state` рекурсивно маскирует секреты — переменные окружения и конфиги MCP-серверов не отдают реальные значения.
+- MCP-серверы подключаются в фоне: старт демона не блокируется на 30 секунд, пока не отвечает внешний сервер.
+- Поиск по сессиям ограничен по длине запроса и кэширует разобранные сессии; `_unescape_lines` больше не портит однострочный код с литеральными `\n`.
+
+Полный список — в [release-notes-1.1.6.md](release-notes-1.1.6.md).
+
 | Иней — белый + синий | Графит — графит + мята |
 |---|---|
 | ![Светлая тема](docs/theme-light.png) | ![Третья тема](docs/theme-graphite.png) |
@@ -72,8 +81,8 @@ Glassmorphism: полупрозрачные панели, размытие фо�
 | Версия | Файл | Кому |
 |---|---|---|
 | **Портабельная (один exe)** | `Nexus-AI-HARNESS.exe` | запустить и работать, данные рядом с файлом |
-| **Портабельный архив** | `Nexus-AI-HARNESS-1.1.5-portable.zip` | exe + README + LICENSE, распаковать в любую папку |
-| **Установщик** | `Nexus-AI-HARNESS-Setup-1.1.5.exe` | ярлыки в «Пуск» и на рабочем столе, деинсталлятор, без прав администратора |
+| **Портабельный архив** | `Nexus-AI-HARNESS-1.1.6-portable.zip` | exe + README + LICENSE, распаковать в любую папку |
+| **Установщик** | `Nexus-AI-HARNESS-Setup-1.1.6.exe` | ярлыки в «Пуск» и на рабочем столе, деинсталлятор, без прав администратора |
 
 Готовые файлы: [releases](https://github.com/roma1231jjj-cpu/Nexus-AI-HARNESS/releases).
 
@@ -85,8 +94,8 @@ python packaging/build.py --clean
 
 ```
 dist/portable/Nexus-AI-HARNESS.exe
-dist/archive/Nexus-AI-HARNESS-1.1.5-portable.zip
-dist/setup/Nexus-AI-HARNESS-Setup-1.1.5.exe
+dist/archive/Nexus-AI-HARNESS-1.1.6-portable.zip
+dist/setup/Nexus-AI-HARNESS-Setup-1.1.6.exe
 build/            промежуточные файлы PyInstaller
 ```
 
