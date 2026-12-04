@@ -21,7 +21,7 @@ Full list — in [release-notes-1.2.0.md](release-notes-1.2.0.md).
 
 ## What it is
 
-Not a chat wrapper around an API but a harness: the daemon keeps sessions, the model calls tools, and the tools touch files, the terminal, mouse, keyboard and browser. Everything is local, no cloud — the model can be anything from Ollama to llama.cpp or an external API.
+A harness, not a chat wrapper: the daemon keeps sessions, the model calls tools, and the tools touch files, the terminal, mouse, keyboard and browser. Everything is local, no cloud — the model can be anything from Ollama to llama.cpp or an external API.
 
 Three levels of PC access:
 
