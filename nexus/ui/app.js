@@ -350,7 +350,7 @@ function renderTodos(todos) {
     const row = document.createElement("div");
     row.className = "todo";
     row.dataset.s = String(todo.status || "");
-    row.textContent = (todo.status === "done" ? "✓ " : todo.status === "active" ? "▸ " : "· ") + String(todo.text || "");
+    row.textContent = String(todo.text || "");
     box.appendChild(row);
   });
   if (!items.length) return;
@@ -378,8 +378,8 @@ function toolCard(part, result) {
   head.innerHTML =
     `<span class="tool-name">${esc(part.tool)}</span>` +
     `<span class="tool-args">${esc(shortJson(part.input || {}))}</span>` +
-    `<span class="tool-status ${result ? (result.ok ? "ok" : "err") : ""}">` +
-    `${result ? (result.ok ? t("done") : t("error")) : "…"}</span>`;
+    `<span class="tool-status ${result ? (result.ok ? "ok" : "err") : "run"}">` +
+    `${result ? (result.ok ? t("done") : t("error")) : t("running")}</span>`;
   const args = head.querySelector(".tool-args");
   if (args) args.title = argsJson;
   const published = !wrap.classList.contains("collapsed");
@@ -434,7 +434,7 @@ function messageNode(msg, results) {
   if (msg.id) wrap.dataset.msgId = msg.id;
   const avatar = document.createElement("div");
   avatar.className = "avatar";
-  avatar.textContent = msg.role === "user" ? t("avatarMe") : msg.role === "tool" ? "⚙" : "N";
+  avatar.textContent = msg.role === "user" ? t("avatarMe") : msg.role === "tool" ? "T" : "N";
   wrap.appendChild(avatar);
 
   const bubble = document.createElement("div");
@@ -457,7 +457,9 @@ function messageNode(msg, results) {
     bubble.appendChild(div);
   });
 
-  if (!bubble.childNodes.length) bubble.textContent = "…";
+  if (!bubble.childNodes.length) {
+    bubble.innerHTML = '<div class="sk-msg"><div class="skeleton" style="width:100%"></div><div class="skeleton" style="width:80%"></div><div class="skeleton" style="width:45%"></div></div>';
+  }
   wrap.appendChild(bubble);
   return wrap;
 }
@@ -520,7 +522,47 @@ function showLogin(message) {
   input.focus();
 }
 
+/* скелетоны: потоки сообщений и карточки разделов, пока данные грузятся */
+function showStreamSkeleton() {
+  const stream = $("stream");
+  if (!stream) return;
+  stream.hidden = false;
+  stream.innerHTML = "";
+  for (let i = 0; i < 2; i++) {
+    const msg = document.createElement("div");
+    msg.className = "msg";
+    const av = document.createElement("div");
+    av.className = "avatar skeleton";
+    const sk = document.createElement("div");
+    sk.className = "sk-msg";
+    [100, 80, 45].forEach((w) => {
+      const row = document.createElement("div");
+      row.className = "skeleton";
+      row.style.width = w + "%";
+      sk.appendChild(row);
+    });
+    msg.appendChild(av);
+    msg.appendChild(sk);
+    stream.appendChild(msg);
+  }
+}
+
+function showCatsSkeleton() {
+  const box = $("cats");
+  if (!box || box.children.length) return;
+  for (let i = 0; i < 6; i++) {
+    const card = document.createElement("div");
+    card.className = "cat";
+    card.innerHTML =
+      '<div class="skeleton sk-row" style="width:55%"></div>' +
+      '<div class="skeleton sk-row" style="width:35%;margin-top:8px"></div>' +
+      '<div class="skeleton sk-row" style="width:90%;margin-top:8px"></div>';
+    box.appendChild(card);
+  }
+}
+
 async function openSession(id) {
+  showStreamSkeleton();
   const session = await api(`/api/sessions/${id}`);
   if (!session || typeof session !== "object") throw new Error(t("actionFailed", { e: "bad session" }));
   state.session = session;
@@ -835,6 +877,7 @@ document.querySelectorAll(".tab").forEach((tab) => {
 });
 
 async function loadTraining() {
+  showCatsSkeleton();
   const data = await api("/api/training");
   state.training = data;
   renderTraining();
@@ -907,7 +950,7 @@ function renderCats() {
     const plus = document.createElement("button");
     plus.type = "button";
     plus.className = "plus";
-    plus.textContent = "＋";
+    plus.textContent = "+";
     plus.title = t("addToCat");
     plus.setAttribute("aria-label", t("addToCat"));
     plus.onclick = (ev) => {
@@ -1167,13 +1210,11 @@ $("stopBtn").onclick = () => guard(async () => {
 });
 
 const THEMES = [
-  { id: "dark", icon: "◐", titleKey: "themeDark" },
-  { id: "light", icon: "☀", titleKey: "themeLight" },
-  { id: "graphite", icon: "◈", titleKey: "themeGraphite" },
+  { id: "dark", titleKey: "themeDark" },
+  { id: "light", titleKey: "themeLight" },
 ];
 const paintTheme = () => {
   const current = THEMES.find((theme) => theme.id === (document.documentElement.dataset.theme || "dark")) || THEMES[0];
-  $("themeBtn").textContent = current.icon;
   $("themeBtn").title = t(current.titleKey);
   $("themeBtn").setAttribute("aria-label", t(current.titleKey));
 };
@@ -1209,6 +1250,7 @@ async function loadModels() {
 
 /* ------------------------------------------------------------------ старт */
 async function boot() {
+  showStreamSkeleton();
   const themeParam = new URLSearchParams(location.search).get("theme");
   if (THEMES.some((item) => item.id === themeParam)) localStorage.setItem("nexus-theme", themeParam);
   const saved = localStorage.getItem("nexus-theme") || "dark";
@@ -1269,7 +1311,7 @@ window.addEventListener("unhandledrejection", (ev) => {
   if (!btn) return;
   let behind = 0;
   const paint = () => {
-    btn.textContent = behind > 0 ? "⟳•" : "⟳";
+    btn.classList.toggle("update-dot", behind > 0);
     btn.title = behind > 0 ? t("updateAvailable", { n: behind }) : t("updateTitle");
     btn.setAttribute("aria-label", btn.title);
     btn.style.color = behind > 0 ? "var(--ok)" : "";
@@ -1283,7 +1325,7 @@ window.addEventListener("unhandledrejection", (ev) => {
   };
   btn.onclick = async () => {
     if (!confirm(t("updateConfirm"))) return;
-    btn.textContent = "…";
+    btn.disabled = true;
     try {
       const data = await api("/api/update", {});
       if (!data.ok) notify(t("updateFailed", { r: codeText(data, "reason") || data.output || t("unknownReason") }), true);
@@ -1292,6 +1334,7 @@ window.addEventListener("unhandledrejection", (ev) => {
       notify(t("errorPrefix", { e: e.message }), true);
     }
     behind = 0;
+    btn.disabled = false;
     paint();
   };
   refreshState();

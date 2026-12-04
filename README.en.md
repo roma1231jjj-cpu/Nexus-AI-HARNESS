@@ -6,18 +6,18 @@
 
 ![Dark theme](docs/theme-dark.png)
 
-## What's new in 1.1.6
+## What's new in 1.2.0
 
-- A token with Cyrillic or other non-ASCII characters no longer breaks authentication: the daemon replies 401 instead of crashing with 500.
-- `GET /api/state` masks secrets recursively — MCP server environment variables and configs never return real values.
-- MCP servers connect in the background: daemon startup is no longer blocked for 30 seconds waiting on an unresponsive server.
-- Session search is rate-limited and caches parsed sessions; `_unescape_lines` no longer mangles single-line code with literal `\n`.
+- The UI moved to design system v2: dark theme is near-black `#0B0C0E` + amber `#E8A33D`, light theme is warm `#F6F4EF`.
+- Glassmorphism, glow shadows, gradients and the violet accent are gone; 4-12 radii, 4/8 grid, states and focus ring per spec.
+- Loading skeletons: message stream, training section cards, running tool status.
+- Emoji and placeholder symbols replaced with line SVG icons, em dashes removed from UI strings.
 
-Full list — in [release-notes-1.1.6.md](release-notes-1.1.6.md).
+Full list — in [release-notes-1.2.0.md](release-notes-1.2.0.md).
 
-| Frost — white + blue | Graphite — graphite + mint |
-|---|---|
-| ![Light theme](docs/theme-light.png) | ![Graphite theme](docs/theme-graphite.png) |
+| Light (warm) |
+|---|
+| ![Light theme](docs/theme-light.png) |
 
 ## What it is
 
@@ -37,27 +37,30 @@ The button in the top bar switches between Russian and English: `EN` → English
 
 Every interface label is translated: buttons, tabs, modes, hints, training section cards, errors, the approval dialog. Data that comes from the daemon (session titles, provider names, material contents) stays in its original language.
 
-Three themes, the same across every Nexus app: Midnight (black + violet), Frost (white + blue), Graphite (graphite + mint). Screenshots show the English interface.
+Two themes, the same across every Nexus app on v2: dark (near-black + amber) and light (warm). Screenshots:
 
-| Midnight | Frost | Graphite |
-|---|---|---|
-| ![Chat — midnight](docs/screenshots/en-dark.png) | ![Chat — frost](docs/screenshots/en-light.png) | ![Chat — graphite](docs/screenshots/en-graphite.png) |
-
-| Training | Russian interface (midnight) |
+| Russian: dark | Russian: light |
 |---|---|
-| ![Training EN](docs/screenshots/en-train.png) | ![Чат RU](docs/screenshots/ru-chat.png) |
+| ![Чат RU тёмная](docs/screenshots/ru-dark.png) | ![Чат RU светлая](docs/screenshots/ru-light.png) |
+
+| English: dark | English: light |
+|---|---|
+| ![Chat EN dark](docs/screenshots/en-dark.png) | ![Chat EN light](docs/screenshots/en-light.png) |
+
+| Training | Русский интерфейс: обучение |
+|---|---|
+| ![Training EN](docs/screenshots/en-train.png) | ![Обучение RU](docs/screenshots/ru-train.png) |
 
 ## Design system
 
-Glassmorphism: translucent panels, background blur, glowing borders, a soft aura behind the content. Three themes switch with a button in the header and the choice is remembered:
+Nexus design system v2: flat surfaces with 1px borders, elevation via background steps, no glass, gradients or glow. Two themes switch with a button in the header and the choice is remembered:
 
-| Theme | Background | Accent | Mood |
-|---|---|---|---|
-| **Midnight** | `#07060c` | `#a855f7` violet | main, working |
-| **Frost** | `#f4f7ff` | `#2563eb` blue | light, daytime |
-| **Graphite** | `#0b0f10` | `#46d39a` mint | neutral, long sessions |
+| Theme | Background | Accent |
+|---|---|---|
+| **Dark** | `#0B0C0E` near-black | `#E8A33D` amber |
+| **Light** | `#F6F4EF` warm | `#9A650D` muted amber |
 
-Every element — buttons, fields, modals, scrollbars, text selection, the background aura — is described by `--bg`, `--panel`, `--stroke`, `--accent` variables, so a new theme is one block in `nexus/ui/style.css`.
+Radii 4-12px, 4/8 spacing grid, work density: 36px rows, 32px buttons. Skeletons instead of text loading states. Every element — buttons, fields, modals, scrollbars, text selection — is described by `--nx-*` variables, themes are two blocks in `nexus/ui/style.css`.
 
 ## Features
 
@@ -65,7 +68,7 @@ Every element — buttons, fields, modals, scrollbars, text selection, the backg
 - **Hooks on events** — `pre_tool`, `post_tool`, `on_error`, `session_start`, `agent_end`: an external command receives JSON on stdin and can block an action (exit code 2).
 - **MCP client** — stdio servers, their tools are registered as `mcp__<server>__<tool>`. `browse` (the owner's real Chrome) is connected but disabled by default.
 - **Training control** — a dashboard card: choose sections, build `train/val`, start QLoRA in an external environment, watch progress and stop. Resume, adapter merge and GGUF export are not implemented in the harness yet; use the scripts in `D:\finetune` for those.
-- **Self-update** — the daemon compares its copy with `origin` on startup, the ⟳ button pulls changes (`git pull --ff-only`, local edits are never overwritten).
+- **Self-update** — the daemon compares its copy with `origin` on startup, the update button pulls changes (`git pull --ff-only`, local edits are never overwritten).
 - **Your own training data** — sections for school subjects, law, code, music and agents, with JSONL and plain text upload right from the UI.
 
 ## Download
@@ -75,8 +78,8 @@ Three builds, all with self-update:
 | Build | File | For whom |
 |---|---|---|
 | **Portable (single exe)** | `Nexus-AI-HARNESS.exe` | run it and work, data lives next to the file |
-| **Portable archive** | `Nexus-AI-HARNESS-1.1.6-portable.zip` | exe + README + LICENSE, unpack anywhere |
-| **Installer** | `Nexus-AI-HARNESS-Setup-1.1.6.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
+| **Portable archive** | `Nexus-AI-HARNESS-1.2.0-portable.zip` | exe + README + LICENSE, unpack anywhere |
+| **Installer** | `Nexus-AI-HARNESS-Setup-1.2.0.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
 
 Ready files: [releases](https://github.com/roma1231jjj-cpu/Nexus-AI-HARNESS/releases).
 
@@ -88,8 +91,8 @@ python packaging/build.py --clean
 
 ```
 dist/portable/Nexus-AI-HARNESS.exe
-dist/archive/Nexus-AI-HARNESS-1.1.6-portable.zip
-dist/setup/Nexus-AI-HARNESS-Setup-1.1.6.exe
+dist/archive/Nexus-AI-HARNESS-1.2.0-portable.zip
+dist/setup/Nexus-AI-HARNESS-Setup-1.2.0.exe
 build/            PyInstaller intermediates
 ```
 
@@ -101,7 +104,7 @@ build/            PyInstaller intermediates
 
 ## Updating
 
-- **From source**: `git pull`, or the ⟳ button (`git pull --ff-only`).
+- **From source**: `git pull`, or the update button (`git pull --ff-only`).
 - **From the exe**: the app checks the latest release every 6 hours, downloads the new exe next to itself and replaces it on the next launch. `Nexus-AI-HARNESS.exe --update` updates immediately, `--check-update` only checks.
 
 ## Install

@@ -9,7 +9,7 @@
   // Тема применяется до первой отрисовки: иначе светлая вспышка при запуске.
   try {
     var nexusTheme = localStorage.getItem("nexus-theme") || "dark";
-    if (["dark", "light", "graphite"].indexOf(nexusTheme) >= 0) {
+    if (["dark", "light"].indexOf(nexusTheme) >= 0) {
       document.documentElement.dataset.theme = nexusTheme;
     }
   } catch (e) {}
@@ -17,10 +17,8 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<div class="aurora"></div>
-
 <div class="shell">
-  <aside class="sidebar glass">
+  <aside class="sidebar panel">
     <div class="brand">
       <div class="logo">N</div>
       <div>
@@ -29,7 +27,7 @@
       </div>
     </div>
 
-    <button class="new-chat" id="newSession" data-i18n="newSession">＋ Новый диалог</button>
+    <button class="new-chat" id="newSession" data-i18n="newSession">Новый диалог</button>
 
     <div class="side-label" data-i18n="sessions">Сессии</div>
     <input id="sessionSearch" class="search" data-i18n-placeholder="searchPlaceholder" placeholder="Поиск по диалогам…" autocomplete="off">
@@ -45,14 +43,14 @@
   </aside>
 
   <main class="main">
-    <header class="topbar glass">
+    <header class="topbar panel">
       <div class="modes" id="modes"></div>
 
       <div class="pickers">
         <select id="provider" class="pick" data-i18n-title="providerTitle" title="Провайдер"></select>
         <input id="model" class="pick model" list="modelList" data-i18n-placeholder="modelPlaceholder" placeholder="модель">
         <datalist id="modelList"></datalist>
-        <button class="pick ghost" id="reloadModels" data-i18n-title="reloadModelsTitle" data-i18n-label="reloadModelsTitle" title="Обновить список моделей">↻</button>
+        <button class="pick ghost" id="reloadModels" data-i18n-title="reloadModelsTitle" data-i18n-label="reloadModelsTitle" title="Обновить список моделей"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
       </div>
 
       <div class="tabs">
@@ -63,9 +61,9 @@
 
       <div class="top-right">
         <button class="icon-btn" id="langBtn" data-i18n-title="langTitle" data-i18n-label="langTitle" title="Язык интерфейса">EN</button>
-        <button class="icon-btn" id="stopBtn" data-i18n-title="stopTitle" data-i18n-label="stopTitle" title="Остановить" hidden>■</button>
-        <button class="icon-btn" id="updateBtn" data-i18n-title="updateTitle" data-i18n-label="updateTitle" title="Обновление из git">⟳</button>
-        <button class="icon-btn" id="themeBtn" data-i18n-title="themeTitle" data-i18n-label="themeTitle" title="Тема">◐</button>
+        <button class="icon-btn" id="stopBtn" data-i18n-title="stopTitle" data-i18n-label="stopTitle" title="Остановить" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+        <button class="icon-btn" id="updateBtn" data-i18n-title="updateTitle" data-i18n-label="updateTitle" title="Обновление из git"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
+        <button class="icon-btn" id="themeBtn" data-i18n-title="themeTitle" data-i18n-label="themeTitle" title="Тема"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/></svg></button>
       </div>
     </header>
 
@@ -74,7 +72,7 @@
     <section class="stream" id="stream"></section>
 
     <section class="train" id="trainView" hidden>
-      <div class="train-head glass">
+      <div class="train-head panel">
         <div>
           <div class="train-title" data-i18n="trainMaterials">Материалы для обучения</div>
           <div class="mut small" id="trainSummary" data-i18n="trainNoCats">разделы не выбраны</div>
@@ -87,7 +85,7 @@
         </div>
       </div>
 
-      <div class="params glass">
+      <div class="params panel">
         <label><span data-i18n="base">База</span> <input class="pick" id="pBase" value="unsloth/Qwen3.5-4B"></label>
         <label><span data-i18n="epochs">Эпох</span> <input class="pick num" id="pEpochs" type="number" value="1" min="1" max="5"></label>
         <label>seq <input class="pick num" id="pSeq" type="number" value="768" step="128" data-i18n-title="titleSeq"></label>
@@ -96,23 +94,23 @@
         <label>ga <input class="pick num" id="pGa" type="number" value="8" min="1" max="32" data-i18n-title="titleGa"></label>
       </div>
 
-      <div class="runbox glass" id="runBox" hidden>
-        <div class="row"><b id="runName">—</b><span class="mut" id="runEta"></span></div>
+      <div class="runbox panel" id="runBox" hidden>
+        <div class="row"><b id="runName">-</b><span class="mut" id="runEta"></span></div>
         <div class="bar"><i id="runBar"></i></div>
-        <div class="row mut small"><span id="runSteps" data-i18n="stepZero">шаг 0</span><span id="runLoss" data-i18n="lossDash">loss —</span></div>
+        <div class="row mut small"><span id="runSteps" data-i18n="stepZero">шаг 0</span><span id="runLoss" data-i18n="lossDash">loss: нет данных</span></div>
       </div>
 
       <div class="cats" id="cats"></div>
 
-      <div class="adder glass">
+      <div class="adder panel">
         <div class="adder-head">
           <b data-i18n="addMaterial">Добавить материал</b>
-          <span class="mut small" data-i18n="addMaterialHint">JSONL с messages (как в CONVENTIONS.md), или текст — сохранится как карточка материала</span>
+          <span class="mut small" data-i18n="addMaterialHint">JSONL с messages (как в CONVENTIONS.md) или текст: сохранится как карточка материала</span>
         </div>
         <div class="adder-row">
           <select class="pick" id="addCat"></select>
           <input class="pick" id="addName" data-i18n-placeholder="addNamePlaceholder" placeholder="название (например: дроби 6 класс)">
-          <button class="pick ghost" id="fileBtn" data-i18n-title="uploadTitle" data-i18n-label="uploadTitle" title="Загрузить файлы">📎</button>
+          <button class="pick ghost" id="fileBtn" data-i18n-title="uploadTitle" data-i18n-label="uploadTitle" title="Загрузить файлы"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M11 4.5 5.6 9.9a1.8 1.8 0 0 0 2.5 2.5l5.2-5.2a3.2 3.2 0 0 0-4.5-4.5L3.6 7.9a4.6 4.6 0 0 0 6.5 6.5l4.4-4.4"/></svg></button>
           <input type="file" id="fileInput" multiple accept=".jsonl,.json,.txt,.md" hidden>
         </div>
         <textarea id="addText" rows="4" data-i18n-placeholder="addTextPlaceholder" placeholder="Вставь текст материала или JSONL…"></textarea>
@@ -127,9 +125,9 @@
       </div>
     </section>
 
-    <div class="composer glass" id="composerEl">
+    <div class="composer panel" id="composerEl">
       <div class="composer-inner">
-        <textarea id="input" rows="1" data-i18n-placeholder="inputPlaceholder" placeholder="Задача для Nexus…  Enter — отправить, Shift+Enter — новая строка"></textarea>
+        <textarea id="input" rows="1" data-i18n-placeholder="inputPlaceholder" placeholder="Задача для Nexus…  Enter: отправить, Shift+Enter: новая строка"></textarea>
         <button id="send" class="send" data-i18n="send">Отправить</button>
       </div>
       <div class="hint" id="hint">Plan: подтверждаешь каждое действие · Act: без вопросов, кроме мыши · Full: полный доступ</div>
@@ -138,7 +136,7 @@
 </div>
 
 <div class="modal" id="modal" hidden>
-  <div class="modal-card glass" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-head">
       <span class="pill warn" id="modalTitle" data-i18n="approval">Требуется разрешение</span>
       <span class="modal-tool" id="modalTool"></span>

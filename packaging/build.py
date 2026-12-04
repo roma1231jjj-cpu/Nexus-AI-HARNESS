@@ -34,7 +34,7 @@ EXE = "Nexus-AI-HARNESS.exe"
 
 
 def make_icon() -> Path:
-    """Простая иконка: тёмный квадрат с фиолетовой буквой N."""
+    """Простая иконка: почти-чёрный квадрат с янтарной буквой N."""
     icon = ROOT / "packaging" / "nexus.ico"
     if icon.exists():
         return icon
@@ -45,12 +45,12 @@ def make_icon() -> Path:
     size = 256
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(14, 10, 24, 255))
+    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(11, 12, 14, 255))
     try:
         font = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", 168)
     except OSError:
         font = ImageFont.load_default()
-    draw.text((size / 2, size / 2 - 6), "N", font=font, fill=(160, 120, 255, 255), anchor="mm")
+    draw.text((size / 2, size / 2 - 6), "N", font=font, fill=(232, 163, 61, 255), anchor="mm")
     image.save(icon, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     return icon
 

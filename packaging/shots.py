@@ -25,8 +25,7 @@ sys.path.insert(0, str(ROOT))
 from nexus import protocol  # noqa: E402
 from nexus.config import SESSIONS, WORKSPACE  # noqa: E402
 
-THEMES = [("dark", "theme-dark.png"), ("light", "theme-light.png"),
-          ("graphite", "theme-graphite.png")]
+THEMES = [("dark", "theme-dark.png"), ("light", "theme-light.png")]
 
 # id должен проходить валидацию Store: ses_ + 20 hex-символов.
 DEMO_ID = "ses_dededededededededede"
@@ -34,7 +33,7 @@ DEMO_ID = "ses_dededededededededede"
 DEMO_MESSAGES = [
     ("user", "Проверь папку проекта и скажи, что тут можно улучшить."),
     ("assistant", "Посмотрел: 12 файлов, тестов нет, README устарел. "
-                  "Предлагаю три шага — вынести настройки в config, добавить тесты "
+                  "Предлагаю три шага: вынести настройки в config, добавить тесты "
                   "на два главных модуля и обновить README. Начинаю с конфига."),
     ("user", "Открой страницу с документацией и забери оттуда пример."),
     ("assistant", "Открыл вкладку в твоём браузере, забрал пример: "
