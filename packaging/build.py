@@ -34,24 +34,43 @@ EXE = "Nexus-AI-HARNESS.exe"
 
 
 def make_icon() -> Path:
-    """Простая иконка: почти-чёрный квадрат с янтарной буквой N."""
+    """Логотип v3-harness-4: тёмная плитка с окном терминала и янтарным блоком."""
     icon = ROOT / "packaging" / "nexus.ico"
     if icon.exists():
         return icon
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
     except ImportError:
         return icon
-    size = 256
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    base = 512
+    image = Image.new("RGBA", (base, base), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(11, 12, 14, 255))
-    try:
-        font = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", 168)
-    except OSError:
-        font = ImageFont.load_default()
-    draw.text((size / 2, size / 2 - 6), "N", font=font, fill=(232, 163, 61, 255), anchor="mm")
-    image.save(icon, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    s = base / 64
+    scale = 0.88
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return ((32 + (x - 32) * scale) * s, (32 + (y - 32) * scale) * s)
+
+    def w(width: float) -> int:
+        return max(1, round(width * scale * s))
+
+    draw.rounded_rectangle([0, 0, base, base], radius=14 * s, fill=(11, 12, 14, 255))
+    x0, y0 = pt(8, 14)
+    x1, y1 = pt(56, 50)
+    draw.rounded_rectangle([x0, y0, x1, y1], radius=5 * scale * s,
+                           outline=(237, 238, 240, 255), width=w(4))
+    for cx in (14.5, 20.5):
+        dot_x, dot_y = pt(cx, 18.5)
+        draw.ellipse([dot_x - w(1.7), dot_y - w(1.7), dot_x + w(1.7), dot_y + w(1.7)],
+                     fill=(110, 118, 129, 255))
+    draw.line([pt(9, 23.5), pt(55, 23.5)], fill=(110, 118, 129, 255), width=w(2.5))
+    draw.line([pt(14, 32), pt(34, 32)], fill=(237, 238, 240, 255), width=w(4))
+    draw.line([pt(14, 41), pt(27, 41)], fill=(237, 238, 240, 255), width=w(4))
+    ax, ay = pt(38, 37.5)
+    draw.rounded_rectangle([ax, ay, ax + 7 * scale * s, ay + 7 * scale * s],
+                           radius=1.5 * scale * s, fill=(232, 163, 61, 255))
+    image.save(icon, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48),
+                            (64, 64), (128, 128), (256, 256)])
     return icon
 
 
