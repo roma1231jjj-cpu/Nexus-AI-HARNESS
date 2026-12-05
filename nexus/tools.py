@@ -173,23 +173,48 @@ def _atomic_write(target: Path, data: bytes) -> None:
                 pass
 
 
-def _unescape_lines(value: str, min_hits: int = 2) -> str:
+_CODE_LINE_RE = re.compile(
+    r"^\s*(?:def |class |import |from [\w.]+ import |return\b|if\b|elif\b|else:|"
+    r"for\b|while\b|try:|except\b|finally:|with\b|assert\b|raise\b|"
+    r"@\w+|print\s*\()|"
+    r"^\s*[\w.\[\]'\"]+\s*=[^=]|"
+    r"^\s*[\w.]+\s*\(")
+
+
+def _looks_like_code(value: str) -> bool:
+    """Настоящий код (def/import/= в начале строки, вызовы) vs текст со скобками.
+
+    Скобки и кавычки сами по себе — не признак: русская фраза «(важно)\nВторая»
+    и «It's line one» — обычный текст, а 'text.split("\\n\\n")' — код.
+    """
+    for segment in value.split("\\n"):
+        s = segment.strip()
+        if s and _CODE_LINE_RE.search(s):
+            return True
+    stripped = value.strip()
+    if stripped[:1] in ("{", "[") and stripped.endswith(("}", "]")):
+        return True
+    return False
+
+
+def _unescape_lines(value: str, min_hits: int = 1, code_guard: bool = True) -> str:
     """Литеральные \n от модели → настоящие переводы строк.
 
     Модели часто присылают content с заэкранированными \n (двойное
     экранирование в JSON-аргументах), и fs_write сохранял их как текст.
-    Раскрываем только если настоящих переводов строк нет и литеральных
-    достаточно (min_hits), чтобы не портить однострочный код с "\n" внутри.
+    Код не трогаем: синтаксические конструкции (def/import/= в начале строки),
+    шаблоны-разделители (\n\n) и строковые литералы "\n" остаются как есть.
+    code_guard=False — для fs_edit: там литеральные \n в old/new разворачиваются
+    всегда, если дословный фрагмент в файле не нашёлся.
     """
     if not isinstance(value, str) or "\n" in value:
         return value
     if value.count("\\n") + value.count("\\r") < min_hits:
         return value
-    # Однострочный код с литеральными \n не должен становиться многострочным:
-    # подряд идущие литеральные \n (text.split("\\n\\n"), RX = re.compile("\\n\\n"))
-    # — это шаблон/разделитель, а кавычки и скобки — признак кода.
-    if ("\\n\\n" in value or "\\r\\r" in value or "\\r\\n\\r\\n" in value
-            or any(ch in value for ch in "\"'()[]{}")):
+    if "\\n\\n" in value or "\\r\\r" in value or "\\r\\n\\r\\n" in value:
+        return value
+    if code_guard and (_looks_like_code(value)
+                       or re.search(r"[\"']\\n[\"']", value)):
         return value
     value = value.replace("\\r\\n", "\n").replace("\\r", "\n").replace("\\n", "\n")
     value = value.replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
@@ -254,12 +279,12 @@ def _edit(ctx: Ctx, path: str, old: str, new: str) -> str:
     # Модель экранировала переводы строк в old, а в файле они настоящие:
     # пробуем раскрывать, только если дословный фрагмент не нашёлся.
     if count == 0:
-        unescaped = _unescape_lines(needle, min_hits=1)
+        unescaped = _unescape_lines(needle, min_hits=1, code_guard=False)
         if unescaped != needle:
             count = hay.count(unescaped)
             if count:
                 needle = unescaped
-                new = _unescape_lines(new, min_hits=1)
+                new = _unescape_lines(new, min_hits=1, code_guard=False)
     if count == 0:
         return "фрагмент не найден — прочитай файл и повтори с точным текстом"
     if count > 1:

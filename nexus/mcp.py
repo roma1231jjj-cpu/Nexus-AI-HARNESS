@@ -26,6 +26,41 @@ LOG_LIMIT = 4000
 MAX_MCP_TEXT = 100_000
 MAX_MCP_LINE = 8 * 1024 * 1024
 
+# Все запущенные MCP-процессы, включая ещё не прошедшие initialize: иначе
+# сервер, упавший до попадания в hub.servers, оставался сиротой после выхода.
+_LIVE_PIDS: set[int] = set()
+_PID_LOCK = threading.Lock()
+
+
+def _track_pid(pid: int) -> None:
+    with _PID_LOCK:
+        _LIVE_PIDS.add(pid)
+
+
+def _forget_pid(pid: int) -> None:
+    with _PID_LOCK:
+        _LIVE_PIDS.discard(pid)
+
+
+def _kill_pid_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, timeout=10)
+    else:
+        os.killpg(pid, 15)
+
+
+def kill_orphans() -> None:
+    """Гасит все живые процессы MCP-серверов: вызывается при exit демона."""
+    with _PID_LOCK:
+        pids = list(_LIVE_PIDS)
+    for pid in pids:
+        try:
+            _kill_pid_tree(pid)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _forget_pid(pid)
+
 
 class McpError(RuntimeError):
     pass
@@ -83,7 +118,8 @@ class McpServer:
             popen_args["start_new_session"] = True
         self._closed.clear()
         try:
-            self.proc = subprocess.Popen(command, **popen_args)
+            self.proc = proc = subprocess.Popen(command, **popen_args)
+            _track_pid(proc.pid)
             threading.Thread(target=self._read_stdout, daemon=True,
                              name=f"mcp-{self.name}-out").start()
             threading.Thread(target=self._read_stderr, daemon=True,
@@ -247,6 +283,8 @@ class McpServer:
 
     def close(self) -> None:
         proc, self.proc = self.proc, None
+        if proc is not None:
+            _forget_pid(proc.pid)
         if not proc:
             return
         self._closed.set()
@@ -337,12 +375,15 @@ class McpHub:
         self.log_dir = log_dir
         self.servers: dict[str, McpServer] = {}
         self.registered: list[str] = []
+        self.stopped = threading.Event()
 
     def connect(self, progress: Any = None) -> list[dict[str, Any]]:
         """Подключает серверы по очереди; progress (если задан) получает строку
         статуса сразу после каждого сервера — демон не ждёт всех до конца."""
         status: list[dict[str, Any]] = []
         for name, spec in self.specs.items():
+            if self.stopped.is_set():
+                break
             if not isinstance(spec, dict) or spec.get("enabled") is False:
                 continue
             server = McpServer(name, spec, self.log_dir)
@@ -352,6 +393,11 @@ class McpHub:
                 server.error = str(exc)
                 row: dict[str, Any] = {"name": name, "ok": False, "error": str(exc)}
             else:
+                if self.stopped.is_set():
+                    # Демон закрывается, пока шел initialize: процесс уже
+                    # запущен — гасим немедленно, не оставляем сиротой.
+                    server.close()
+                    break
                 self.servers[name] = server
                 row = {"name": name, "ok": True, "tools": len(server.tools)}
             status.append(row)
@@ -392,12 +438,16 @@ class McpHub:
         return self.registered
 
     def close(self) -> None:
+        self.stopped.set()
         for server in list(self.servers.values()):
             try:
                 server.close()
             except Exception:  # noqa: BLE001
                 pass
         self.servers.clear()
+        # Сервер мог быть запущен, но ещё не дойти до self.servers (initialize
+        # до 30 с) — все такие процессы гасим по трекингу pid'ов.
+        kill_orphans()
 
     def summary(self) -> dict[str, Any]:
         return {

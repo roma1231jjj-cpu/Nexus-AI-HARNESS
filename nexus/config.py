@@ -126,10 +126,13 @@ def _is_secret_field(field: str) -> bool:
 
 
 _SECRET_KEY_MARKS = ("token", "secret", "password", "key")
-# Ключи с «key» в имени, которые секретом не являются.
+# Ключи с «key»/«token» в имени, которые секретом не являются: иначе
+# гипермаскирование ломает легитимные команды и настройки (monkey,
+# keyboard_layout, max_tokens превращались в ***).
 _SECRET_KEY_ALLOW = frozenset((
-    "keys", "hotkey", "hotkeys", "keyboard", "keymap", "keymaps",
-    "keybinding", "keybindings", "api_key_env",
+    "keys", "hotkey", "hotkeys", "keyboard", "keyboards", "keyboard_layout",
+    "keyboard_layouts", "keymap", "keymaps", "keybinding", "keybindings",
+    "api_key_env", "monkey", "max_token", "max_tokens",
 ))
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -88,7 +89,9 @@ def restore(backup: Path) -> None:
 
 def authorize(page, base_url: str) -> None:
     """Вход через /api/login: без cookie UI показывает форму входа вместо чата."""
-    token_file = ROOT / "data" / "token"
+    # NEXUS_ROOT перекрывает data-папку демона (изоляция от живых данных).
+    data_root = Path(os.environ.get("NEXUS_ROOT") or ROOT)
+    token_file = data_root / "data" / "token"
     if not token_file.exists():
         return
     token = token_file.read_text(encoding="utf-8").strip()

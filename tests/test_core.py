@@ -471,6 +471,19 @@ class PublicConfigNestedTests(unittest.TestCase):
         # исходный конфиг не тронут
         self.assertEqual(cfg["mcp"]["servers"]["gh"]["env"]["GITHUB_TOKEN"], "ghp_x")
 
+    def test_mask_does_not_break_legit_keys(self) -> None:
+        # гипермаскирование: monkey/keyboard_layout/max_tokens — не секреты
+        cfg = {"monkey": "curious", "keyboard_layout": "ru", "max_tokens": 4096,
+               "hotkeys": {"combo": "ctrl+q"}, "api_key": "sk-1",
+               "github_token": "ghp_x"}
+        out = config.public_config(cfg)
+        self.assertEqual(out["monkey"], "curious")
+        self.assertEqual(out["keyboard_layout"], "ru")
+        self.assertEqual(out["max_tokens"], 4096)
+        self.assertEqual(out["hotkeys"], {"combo": "ctrl+q"})
+        self.assertEqual(out["api_key"], "***")
+        self.assertEqual(out["github_token"], "***")
+
 
 class UnescapeCodeTests(unittest.TestCase):
     """N3: однострочный код с литеральными \n не разворачивается."""
@@ -482,6 +495,25 @@ class UnescapeCodeTests(unittest.TestCase):
     def test_real_multiline_text_still_unescapes(self) -> None:
         self.assertEqual(tools._unescape_lines("один\\nдва\\nтри"), "один\nдва\nтри")
 
+    def test_plain_text_with_brackets_and_quotes_unescapes(self) -> None:
+        # регресс 1.2.0: любая скобка/кавычка считалась признаком кода —
+        # обычный русский текст перестал разворачиваться (возврат бага 1.1.5)
+        self.assertEqual(tools._unescape_lines("(важно)\\nВторая\\nТретья"),
+                         "(важно)\nВторая\nТретья")
+        self.assertEqual(tools._unescape_lines("It's line one\\nline two"),
+                         "It's line one\nline two")
+
+    def test_real_code_stays_one_line(self) -> None:
+        for code in ("def f():\\n    return 1",
+                     "import os\\nimport sys",
+                     "from pathlib import Path\\nPath('.')",
+                     "x = 1\\ny = 2",
+                     'print("a\\nb")',
+                     'value = obj.get("k")\\nvalue',
+                     'text.split("\\n\\n")',
+                     'RX = re.compile("\\n\\n")'):
+            self.assertEqual(tools._unescape_lines(code), code, code)
+
     def test_fs_write_keeps_code_one_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -489,6 +521,54 @@ class UnescapeCodeTests(unittest.TestCase):
             code = 'text.split("\\n\\n")'
             tools._write(ctx, "code.py", code)
             self.assertEqual((root / "code.py").read_text(encoding="utf-8"), code)
+
+
+class McpOrphanTests(unittest.TestCase):
+    """B3: процессы, не дошедшие до hub.servers, не остаются сиротами."""
+
+    def test_orphan_pids_are_killed(self) -> None:
+        from nexus import mcp as mcp_module
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mcp_module._track_pid(proc.pid)
+        try:
+            self.assertIn(proc.pid, mcp_module._LIVE_PIDS)
+            mcp_module.kill_orphans()
+            proc.wait(timeout=10)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertNotIn(proc.pid, mcp_module._LIVE_PIDS)
+
+    def test_hub_close_kills_unregistered_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = McpHub({}, Path(tmp))
+            server = McpServer("loose", {
+                "command": [sys.executable, "-u", str(Path(__file__).with_name("fake_mcp.py"))],
+            }, Path(tmp))
+            proc_handle = None
+            try:
+                server.start()
+                proc_handle = server.proc
+                assert proc_handle is not None
+                # сервер сознательно НЕ добавлен в hub.servers — как при
+                # оборванном initialize; close хаба всё равно его гасит
+                hub.close()
+                proc_handle.wait(timeout=10)
+                self.assertIsNotNone(proc_handle.poll())
+            finally:
+                server.close()
+
+    def test_connect_after_close_spawns_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = McpHub({"servers": {
+                "x": {"command": [sys.executable, "-u",
+                                  str(Path(__file__).with_name("fake_mcp.py"))]}}}, Path(tmp))
+            hub.close()
+            status = hub.connect()
+            self.assertEqual(status, [])
+            self.assertEqual(hub.servers, {})
 
 
 class StoreSearchCacheTests(unittest.TestCase):

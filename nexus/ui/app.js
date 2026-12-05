@@ -561,10 +561,40 @@ function showCatsSkeleton() {
   }
 }
 
+function showStreamError(message, retry) {
+  const stream = $("stream");
+  if (!stream) return;
+  stream.hidden = false;
+  stream.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "empty";
+  const text = document.createElement("div");
+  text.textContent = message;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn";
+  btn.textContent = t("retry");
+  btn.onclick = () => guard(retry);
+  box.appendChild(text);
+  box.appendChild(btn);
+  stream.appendChild(box);
+}
+
 async function openSession(id) {
   showStreamSkeleton();
-  const session = await api(`/api/sessions/${id}`);
-  if (!session || typeof session !== "object") throw new Error(t("actionFailed", { e: "bad session" }));
+  let session;
+  try {
+    session = await api(`/api/sessions/${id}`);
+  } catch (err) {
+    // 404 или сбой сети: скелетон не должен висеть вечно — показываем
+    // понятную ошибку и кнопку повтора.
+    showStreamError(t("sessionLoadFailed", { e: err.message }), () => openSession(id));
+    return;
+  }
+  if (!session || typeof session !== "object") {
+    showStreamError(t("sessionLoadFailed", { e: "bad session" }), () => openSession(id));
+    return;
+  }
   state.session = session;
   session.messages = Array.isArray(session.messages) ? session.messages : [];
   session.todos = Array.isArray(session.todos) ? session.todos : [];
@@ -878,7 +908,24 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 async function loadTraining() {
   showCatsSkeleton();
-  const data = await api("/api/training");
+  let data;
+  try {
+    data = await api("/api/training");
+  } catch (err) {
+    const box = $("cats");
+    box.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "empty cats-empty";
+    empty.textContent = t("trainLoadFailed", { e: err.message });
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.textContent = t("retry");
+    btn.onclick = () => guard(loadTraining);
+    empty.appendChild(btn);
+    box.appendChild(empty);
+    return;
+  }
   state.training = data;
   renderTraining();
   pollRun();

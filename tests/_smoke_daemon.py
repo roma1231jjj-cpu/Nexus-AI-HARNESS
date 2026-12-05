@@ -1,7 +1,10 @@
 from __future__ import annotations
+import ctypes
 import json
 import os
 import re
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -14,7 +17,17 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 root = Path(tempfile.mkdtemp(prefix="nexus-smoke-"))
-port = 8897
+
+
+def free_port() -> int:
+    # Жёсткий порт 8897 падал, если после прошлого crashes-прогона там висел
+    # демон: берём свободный у ядра.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+port = free_port()
 # Секрет в env MCP-сервера не должен уйти в /api/state (маскирование
 # рекурсивно), а недоступный MCP-сервер не должен держать старт демона.
 (root / "data").mkdir(parents=True, exist_ok=True)
@@ -29,8 +42,50 @@ port = 8897
 started_at = time.time()
 port_ready_at = 0.0
 env = dict(os.environ, NEXUS_ROOT=str(root), PYTHONIOENCODING="utf-8")
+
+# terminate() без taskkill: на Linux — своя группа (гасим всех детей разом),
+# на Windows — Job Object с kill-on-close: ядро убьёт дерево процессов демона
+# (включая MCP-детей) даже если сам демон уже умер и finally в нём не сработал.
+kwargs: dict = {}
+job = None
+if os.name == "nt":
+    job = ctypes.windll.kernel32.CreateJobObjectW(None, None)
+else:
+    kwargs["start_new_session"] = True
 proc = subprocess.Popen([sys.executable, "-u", "run.py", str(port)], cwd=REPO, env=env,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+if job is not None:
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_void_p),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32)]
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [("_", ctypes.c_ulonglong * 6)]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("JobMemoryPeak", ctypes.c_size_t)]
+
+    limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    ctypes.windll.kernel32.SetInformationJobObject(
+        job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+    ctypes.windll.kernel32.AssignProcessToJobObject(
+        job, ctypes.windll.kernel32.OpenProcess(0x1F0FFF, False, proc.pid))
 
 
 def wait_port() -> None:
@@ -153,14 +208,48 @@ try:
 
     print("SMOKE OK", {"token_len": len(token), "version": state["version"]})
 finally:
-    # taskkill /T: вместе с демоном гасим и его MCP-детей (hANGsvc спит 120 с)
-    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    # Гарантированный finally: гасим демона и всех его детей без taskkill
+    # (на Linux taskkill отсутствует и FileNotFoundError раньше ронял
+    # чистку процессов — на порту оставался живой run.py).
+    try:
+        if job is not None:
+            # Закрытие handle Job Object убивает всё дерево демона.
+            ctypes.windll.kernel32.CloseHandle(job)
+    except OSError:
+        pass
+    for stop in (proc.terminate, proc.kill):
+        try:
+            stop()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if os.name != "nt":
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        proc.terminate()
-        proc.wait(timeout=5)
+        pass
     if proc.stdout:
+        proc.stdout.close()
+    if proc.stderr:
         err = proc.stderr.read() if proc.stderr else ""
+        try:
+            proc.stderr.close()
+        except OSError:
+            pass
         if err.strip():
             print("DAEMON STDERR:", err[-2000:], file=sys.stderr)
+    # Порт и data должны остаться чистыми: тест не оставляет мусора.
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            raise SystemExit(f"порт {port} ещё жив после остановки демона")
+    except OSError:
+        pass
+    shutil.rmtree(root, ignore_errors=True)

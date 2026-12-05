@@ -6,14 +6,16 @@
 
 ![Dark theme](docs/theme-dark.png)
 
-## What's new in 1.2.0
+## What's new in 1.2.1
 
-- The UI moved to design system v2: dark theme is near-black `#0B0C0E` + amber `#E8A33D`, light theme is warm `#F6F4EF`.
-- Glassmorphism, glow shadows, gradients and the violet accent are gone; 4-12 radii, 4/8 grid, states and focus ring per spec.
-- Loading skeletons: message stream, training section cards, running tool status.
-- Emoji and placeholder symbols replaced with line SVG icons, em dashes removed from UI strings.
+- Smoke test fixed: the daemon is stopped without taskkill — via a Job Object on Windows and its own process group on Linux; the port and data stay clean after the run, the hard-coded port 8897 was replaced with a free one.
+- The code detector in fs_write/fs_edit no longer treats any bracket or quote as code: plain Russian text like «(важно)\nВторая» is unescaped into real newlines again, while real code (`def`, `import`, assignments, string literals `"\n"`) stays on one line.
+- MCP process leak closed: a server that never finished connecting (initialize up to 30 s) is no longer orphaned after daemon exit — every spawned process is tracked by pid and killed on close.
+- Opening a missing session or an unreachable training view shows a clear error with a Retry button instead of endless skeletons.
+- Tertiary text contrast raised to WCAG AA (dark `#868E99`, light `#6F6A5E`), the message stream got aria-live.
+- Secret masking no longer mangles legitimate config keys (monkey, keyboard_layout, max_tokens).
 
-Full list — in [release-notes-1.2.0.md](release-notes-1.2.0.md).
+Full list — in [release-notes-1.2.1.md](release-notes-1.2.1.md).
 
 | Light (warm) |
 |---|
@@ -78,8 +80,8 @@ Three builds, all with self-update:
 | Build | File | For whom |
 |---|---|---|
 | **Portable (single exe)** | `Nexus-AI-HARNESS.exe` | run it and work, data lives next to the file |
-| **Portable archive** | `Nexus-AI-HARNESS-1.2.0-portable.zip` | exe + README + LICENSE, unpack anywhere |
-| **Installer** | `Nexus-AI-HARNESS-Setup-1.2.0.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
+| **Portable archive** | `Nexus-AI-HARNESS-1.2.1-portable.zip` | exe + README + LICENSE, unpack anywhere |
+| **Installer** | `Nexus-AI-HARNESS-Setup-1.2.1.exe` | Start menu and desktop shortcuts, uninstaller, no admin rights |
 
 Ready files: [releases](https://github.com/roma1231jjj-cpu/Nexus-AI-HARNESS/releases).
 
@@ -91,8 +93,8 @@ python packaging/build.py --clean
 
 ```
 dist/portable/Nexus-AI-HARNESS.exe
-dist/archive/Nexus-AI-HARNESS-1.2.0-portable.zip
-dist/setup/Nexus-AI-HARNESS-Setup-1.2.0.exe
+dist/archive/Nexus-AI-HARNESS-1.2.1-portable.zip
+dist/setup/Nexus-AI-HARNESS-Setup-1.2.1.exe
 build/            PyInstaller intermediates
 ```
 
