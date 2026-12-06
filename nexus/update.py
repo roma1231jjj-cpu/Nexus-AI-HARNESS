@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -27,6 +28,50 @@ ROOT = config.ROOT
 FROZEN = config.FROZEN
 STAMP = ROOT / "data" / ".update-check"
 CHECK_EVERY = 6 * 3600
+BACKUP_KEEP = 3
+BACKUP_FILES = ("config.local.json", "config.json", "hooks.json", "token")
+
+
+def data_backup() -> dict[str, Any]:
+    """Копия критичных файлов в data/.backup перед применением обновления; данными не обмениваемся, держать 3."""
+    data = config.DATA
+    if not data.is_dir():
+        return {"ok": True}
+    root = data / ".backup"
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = root / f"b-{stamp}"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "reason": str(exc)}
+    copied: list[str] = []
+    for name in BACKUP_FILES:
+        source = data / name
+        try:
+            if not source.is_file() or source.is_symlink():
+                continue
+            target.joinpath(name).write_bytes(source.read_bytes())
+            copied.append(name)
+        except OSError:
+            continue
+    try:
+        target.joinpath("manifest.json").write_text(
+            json.dumps({"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "files": copied}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    names: list[str] = []
+    try:
+        names = [p.name for p in root.iterdir() if p.is_dir() and p.name.startswith("b-")]
+    except OSError:
+        names = []
+    names.sort(reverse=True)
+    for name in names[BACKUP_KEEP:]:
+        try:
+            shutil.rmtree(root / name)
+        except OSError:
+            continue
+    return {"ok": True, "backup": str(target), "files": copied}
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -179,9 +224,14 @@ def apply() -> dict[str, Any]:
     if before.get("dirty"):
         return {"ok": False, "reason": "есть локальные правки, обновление отложено",
                 "code": "ev.updateDirty", "vars": {}, "dirty": True}
+    if before.get("dirty"):
+        return {"ok": False, "reason": "есть локальные правки, обновление отложено",
+                "code": "ev.updateDirty", "vars": {}, "dirty": True}
+    backup = data_backup()
     code, output = _git("pull", "--ff-only", timeout=180)
     after = status()
-    return {"ok": code == 0, "output": output[-1500:], "before": before, "after": after}
+    return {"ok": code == 0, "output": output[-1500:], "before": before, "after": after,
+            "backup": backup}
 
 
 def main() -> int:
@@ -204,6 +254,7 @@ def _apply_release() -> dict[str, Any]:
     if not state.get("behind"):
         return {"ok": True, "output": f"уже последняя версия ({VERSION})",
                 "code": "ev.updateLatest", "vars": {"v": VERSION}}
+    backup = data_backup()
     exe = Path(sys_executable())
     assets = state.get("assets") if isinstance(state.get("assets"), list) else []
     asset = next((a for a in assets if isinstance(a, dict)
@@ -267,7 +318,7 @@ def _apply_release() -> dict[str, Any]:
                 "code": "ev.updateHashMismatch", "vars": {}}
     return {"ok": True, "output": f"скачана версия {state.get('latest')} — применится при следующем запуске",
             "code": "ev.updateDownloaded", "vars": {"v": state.get("latest")},
-            "pending": str(target)}
+            "pending": str(target), "backup": backup}
 
 
 def sys_executable() -> str:
