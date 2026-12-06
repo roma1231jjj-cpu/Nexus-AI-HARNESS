@@ -398,6 +398,10 @@ function toolCard(part, result) {
   return wrap;
 }
 
+/* позиция последней отрисованной текстовой дельты на сообщение: дельта не
+   пересобирает HTML целиком, а дописывает только новый текст */
+const streamPos = new Map();
+
 function renderMessages() {
   const stream = $("stream");
   const stick = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120;
@@ -422,6 +426,8 @@ function renderMessages() {
   });
   messages.forEach((msg) => {
     if (!msg || typeof msg !== "object" || msg.role === "tool") return;
+    const t = (Array.isArray(msg.parts) ? msg.parts : []).find((p) => p && p.type === "text");
+    if (t && msg.id) streamPos.set(msg.id, t.text.length);
     stream.appendChild(messageNode(msg, results));
   });
   if (stick) scrollDown(true);
@@ -738,14 +744,21 @@ function handleEvent(ev) {
       const part = msg.parts.find((p) => p && p.type === "text");
       if (part) part.text += ev.text;
       else msg.parts.unshift({ type: "text", text: ev.text });
-      // Дописываем только текст, не перерисовывая всю ленту: иначе каждый
-      // токен пересобирал все карточки и ломал позицию прокрутки.
+      // Дельта дописывает только новый текст: пересборка HTML всей ленты и
+      // md() всей истории на каждый токен заставляли скринридер перечитывать
+      // всё заново (aria-live на всём #stream).
+      const prev = streamPos.get(msg.id) || 0;
       const node = msg.id
         ? document.querySelector(`.msg[data-msg-id="${String(msg.id).replace(/"/g, '\\"')}"]`)
         : null;
       const holder = node && node.querySelector(".md-text");
-      if (holder) holder.innerHTML = md(part.text);
-      else renderMessages();
+      if (holder) {
+        const rest = part.text.slice(Math.min(prev, part.text.length));
+        if (rest) holder.insertAdjacentHTML("beforeend", esc(rest).replace(/\n/g, "<br>"));
+      } else {
+        renderMessages();
+      }
+      streamPos.set(msg.id, part.text.length);
       scrollDown();
       break;
     }
