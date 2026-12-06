@@ -180,6 +180,8 @@ _CODE_LINE_RE = re.compile(
     r"^\s*[\w.\[\]'\"]+\s*=[^=]|"
     r"^\s*[\w.]+\s*\(")
 
+_CODE_HEAD_RE = re.compile(r"^\s*[A-Za-z_@\"']")
+
 
 def _looks_like_code(value: str) -> bool:
     """Настоящий код (def/import/= в начале строки, вызовы) vs текст со скобками.
@@ -189,7 +191,7 @@ def _looks_like_code(value: str) -> bool:
     """
     for segment in value.split("\\n"):
         s = segment.strip()
-        if s and _CODE_LINE_RE.search(s):
+        if s and _CODE_HEAD_RE.match(s) and _CODE_LINE_RE.search(s):
             return True
     stripped = value.strip()
     if stripped[:1] in ("{", "[") and stripped.endswith(("}", "]")):

@@ -504,6 +504,24 @@ class UnescapeCodeTests(unittest.TestCase):
         self.assertEqual(tools._unescape_lines("It's line one\\nline two"),
                          "It's line one\nline two")
 
+    def test_prose_that_looks_like_call_or_assignment_unescapes(self) -> None:
+        # M3: детектор кода формально ловил прозу — «Пример (строка)» похож
+        # на вызов, «Итого = 5» на присваивание; строка начинается с кириллицы,
+        # это не код — литеральные \n разворачиваются
+        for value in ("Пример (строка)\\nВторая",
+                      "Итого = 5\\nДалее",
+                      "Список (подробности)\\nПриложение (ссылки)"):
+            self.assertEqual(tools._unescape_lines(value),
+                             value.replace("\\n", "\n"), value)
+
+    def test_real_code_with_latin_head_stays_one_line(self) -> None:
+        self.assertEqual(tools._unescape_lines("value = obj.get('k')\\nvalue"),
+                         "value = obj.get('k')\\nvalue")
+        self.assertEqual(tools._unescape_lines("def f():\\n    return 1"),
+                         "def f():\\n    return 1")
+        self.assertEqual(tools._unescape_lines("item (файлы)\\nitem (каталоги)"),
+                         "item (файлы)\\nitem (каталоги)")
+
     def test_real_code_stays_one_line(self) -> None:
         for code in ("def f():\\n    return 1",
                      "import os\\nimport sys",
