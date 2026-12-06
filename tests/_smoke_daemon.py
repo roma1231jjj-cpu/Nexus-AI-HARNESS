@@ -53,7 +53,7 @@ if os.name == "nt":
 else:
     kwargs["start_new_session"] = True
 proc = subprocess.Popen([sys.executable, "-u", "run.py", str(port)], cwd=REPO, env=env,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
 if job is not None:
     class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
         _fields_ = [("PerProcessUserTimeLimit", ctypes.c_void_p),
