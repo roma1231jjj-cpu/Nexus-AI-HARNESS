@@ -763,6 +763,38 @@ class Handler(BaseHTTPRequestHandler):
             APP.bus.unsubscribe(session_id, q)
 
 
+def _shutdown_resources() -> None:
+    try:
+        APP.close_mcp()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        APP.hub.stop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _install_signal_handlers() -> None:
+    """SIGTERM/SIGINT и atexit: без них terminate() живого демона оставляет
+    MCP-ребёнка сиротой, а finally в serve() не выполняется."""
+
+    def stop(_signum: Any, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, stop)
+        except (OSError, ValueError):
+            pass
+    try:
+        atexit.register(_shutdown_resources)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _daemon_log(message: str) -> None:
     try:
         config.DATA.mkdir(parents=True, exist_ok=True)
@@ -792,7 +824,7 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
             pass
         raise
     server.daemon_threads = True
-    _install_signal_handlers(server)
+    _install_signal_handlers()
     print(f"Nexus-AI-HARNESS: http://{host}:{port}/  (модель: {APP.cfg.get('model') or '—'}, "
           f"режим: {APP.cfg.get('mode')})")
     try:
