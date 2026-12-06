@@ -166,6 +166,8 @@ try:
     status, _, body = get("/api/state", auth)
     assert status == 200 and json.loads(body)["version"], (status, body[:100])
     state = json.loads(body)
+    # /api/state больше не тащит training (69% ответа): он только в /api/training
+    assert "training" not in state, list(state)
     # 2b. секрет из env MCP-сервера не должен уйти в state ни в каком виде
     assert "ghp-smoke-leak-token" not in body, body[:500]
     status, _, page = get("/", auth)

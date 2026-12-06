@@ -217,7 +217,8 @@ class App:
             "models": models,
             "version": VERSION,
             "workspace": self.cfg.get("workspace"),
-            "training": training.stats(),
+            # training сюда сознательно не входит: 69% ответа /api/state при
+            # том, что UI берёт его только из /api/training.
             "mcp": {**self.mcp.summary(), "status": self.mcp_status},
             "hooks": self.hooks.summary(),
             "hooks_error": getattr(self.hooks, "load_error", ""),

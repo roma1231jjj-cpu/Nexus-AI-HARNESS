@@ -310,9 +310,13 @@ class Runner:
                                     "модель запросила слишком много инструментов за шаг")
                             calls.append(clean_call)
                             part = protocol.tool_call_part(call_id, name, args)
-                            reply["parts"] = [protocol.text_part("".join(buffer))] + [
-                                protocol.tool_call_part(c["id"], c["name"], c["args"]) for c in calls
-                            ]
+                            if not reply["parts"]:
+                                reply["parts"] = ([protocol.text_part("".join(buffer))]
+                                                  if buffer else [])
+                            # Инкрементально: пересборка [text]+[все tool_call] на
+                            # каждый вызов давала O(n²) — при 64 вызовах копий
+                            # мегабайты ради неизменного результата.
+                            reply["parts"].append(part)
                             self.bus.emit(session_id, {"type": "tool_call", "message_id": reply["id"],
                                                        "part": part})
                         elif event.get("type") == "done":
