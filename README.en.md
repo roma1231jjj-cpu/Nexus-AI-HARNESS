@@ -6,6 +6,20 @@
 
 ![Dark theme](docs/theme-dark.png)
 
+## What's new in 1.2.3
+
+Reliability and speed release from the third audit:
+
+- **Orphan processes.** Model and MCP child processes are spawned with correct argument quoting and shut down gently: SIGTERM first, then a forced kill; daemon shutdown runs atexit handlers, so children no longer outlive the parent.
+- **Clean SIGTERM handling.** The daemon catches the signal and shuts down properly: saves state, releases resources, cleans up processes.
+- **`/api/state` is 69% lighter.** The bulky training block is gone: 10 889 → 3 397 bytes. Reply parts are assembled incrementally instead of quadratic re-joining.
+- **Session auto-pruning.** Empty "New session" entries are pruned at startup and after creation — five in a row no longer pile up.
+- **Small-size icon.** Favicon and the 16/20 px ICO layers use a simplified mark that no longer smears into a dot.
+- **Escape rendering.** Raw `\n`, `\t`, `\uXXXX` and broken-JSON slurry is normalized for display; fenced and inline code stays untouched.
+- **Data survives updates.** Before an update, critical files (`config.local.json`, `config.json`, `hooks.json`, token) are copied to `data/.backup`, last three kept; the zip update is verified not to overwrite `data/`.
+
+Full list — in [release-notes-1.2.3.md](release-notes-1.2.3.md) (RU).
+
 ## What's new in 1.2.2
 
 - New logo v3-harness-4 — a terminal window with an amber block on a near-black tile: exe icon with all sizes 16–256 (Windows Explorer), web-UI favicon and the header logo.
