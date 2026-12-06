@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -42,12 +43,56 @@ def _forget_pid(pid: int) -> None:
         _LIVE_PIDS.discard(pid)
 
 
+# Мягкое ожидание перед SIGKILL: stdio-сервер должен успеть дочитать
+# shutdown и дописать лог; дальше — принудительно. Константы берём с
+# запасом: на Windows у модуля signal нет SIGKILL.
+SOFT_KILL_WAIT = 2.0
+SIGKILL_SIG = getattr(signal, "SIGKILL", 9)
+SIGTERM_SIG = getattr(signal, "SIGTERM", 15)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill_tree_posix(pid: int) -> None:
+    # Некорневой killpg для не-лидера кидает ProcessLookupError и цель теряется
+    # молча: групповой сигнал — только если процесс сам лидер, иначе по pid.
+    try:
+        leader = os.getpgid(pid) == pid
+    except (OSError, AttributeError):
+        return
+    try:
+        if leader:
+            os.killpg(pid, SIGTERM_SIG)
+        else:
+            os.kill(pid, SIGTERM_SIG)
+    except OSError:
+        return
+    deadline = time.time() + SOFT_KILL_WAIT
+    while time.time() < deadline:
+        if not _alive(pid):
+            return
+        time.sleep(0.05)
+    try:
+        if leader:
+            os.killpg(pid, SIGKILL_SIG)
+        else:
+            os.kill(pid, SIGKILL_SIG)
+    except OSError:
+        pass
+
+
 def _kill_pid_tree(pid: int) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
                        capture_output=True, timeout=10)
     else:
-        os.killpg(pid, 15)
+        _kill_tree_posix(pid)
 
 
 def kill_orphans() -> None:

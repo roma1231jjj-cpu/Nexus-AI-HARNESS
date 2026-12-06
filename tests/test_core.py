@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -540,6 +541,55 @@ class McpOrphanTests(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
         self.assertNotIn(proc.pid, mcp_module._LIVE_PIDS)
+
+    def test_kill_tree_posix_leader_and_nonleader(self) -> None:
+        # POSIX-путь _kill_pid_tree после фикса B2: путь ищется по фиксер-кейсам
+        # не в реальном Linux: не-лидер убивается по pid, лидер — по группе,
+        # SIGTERM до SIGKILL, живой процесс в мягкое ожидание.
+        import errno
+        from nexus import mcp as mcp_module
+        sig_kill = getattr(signal, "SIGKILL", 9)
+        sig_term = getattr(signal, "SIGTERM", 15)
+        real = (os.name, getattr(os, "getpgid", None), getattr(os, "killpg", None),
+                getattr(os, "kill", None))
+        calls: list[tuple[str, int, int]] = []
+
+        def fake_kill(pid: int, sig: int) -> None:
+            calls.append(("kill", pid, sig))
+            if sig == 0:
+                raise OSError(errno.ESRCH, "no process")
+
+        def fake_alive_pid(pid: int, sig: int) -> None:
+            calls.append(("kill" if sig else "kill0", pid, sig))
+
+        try:
+            os.name = "posix"
+            os.kill = fake_alive_pid
+            if real[1] is None:
+                os.getpgid = lambda pid: pid
+            if real[2] is None:
+                os.killpg = lambda pid, sig: calls.append(("killpg", pid, sig))
+            mcp_module.SOFT_KILL_WAIT = 0.05
+
+            os.getpgid = lambda pid: pid
+            os.killpg = lambda pid, sig: calls.append(("killpg", pid, sig))
+            mcp_module._kill_pid_tree(777)
+            self.assertEqual(calls[0], ("killpg", 777, sig_term))
+            self.assertIn(("killpg", 777, sig_kill), calls)
+            calls.clear()
+
+            os.getpgid = lambda pid: pid + 5
+            mcp_module._kill_pid_tree(778)
+            self.assertEqual(calls[0], ("kill", 778, sig_term))
+            self.assertIn(("kill", 778, sig_kill), calls)
+            calls.clear()
+
+            os.kill = fake_kill
+            mcp_module._kill_pid_tree(779)
+            self.assertEqual(calls[0], ("kill", 779, sig_term))
+            self.assertNotIn(("kill", 779, sig_kill), calls)
+        finally:
+            os.name, os.getpgid, os.killpg, os.kill = real
 
     def test_hub_close_kills_unregistered_server(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
