@@ -639,6 +639,36 @@ class McpOrphanTests(unittest.TestCase):
             self.assertEqual(hub.servers, {})
 
 
+class PruneEmptySessionsTests(unittest.TestCase):
+    """Пять «Новая сессия» подряд больше не копятся."""
+
+    def test_prune_keeps_newest_empty_and_nonempty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            old_empty = s.create()
+            s.create()  # ещё одна пустая
+            filled = s.create()
+            filled["messages"] = [{"role": "user", "parts": [
+                {"type": "text", "text": "привет"}]}]
+            s.save(filled)
+            time.sleep(0.01)
+            newest_empty = s.create()
+            removed = s.prune_empty(keep=1)
+            self.assertEqual(removed, 2)
+            remaining = {r["id"] for r in s.list()}
+            self.assertIn(filled["id"], remaining)
+            self.assertIn(newest_empty["id"], remaining)
+            self.assertNotIn(old_empty["id"], remaining)
+
+    def test_prune_keep_zero_removes_all_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            s.create()
+            s.create()
+            self.assertEqual(s.prune_empty(keep=0), 2)
+            self.assertEqual(s.list(), [])
+
+
 class StoreSearchCacheTests(unittest.TestCase):
     """N6: кэш текста сессий по mtime не должен отдавать устаревший результат."""
 

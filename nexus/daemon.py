@@ -124,6 +124,11 @@ class App:
         ]
         self.runner = Runner(self.store, self.bus, self.hub, self.hooks)
         self._lock = threading.Lock()
+        # Пять «Новая сессия» подряд не копятся: чистим пустые на старте.
+        try:
+            self.store.prune_empty(keep=1)
+        except Exception:  # noqa: BLE001
+            pass
         threading.Thread(target=self._mcp_worker, daemon=True, name="nexus-mcp").start()
         self.update_state: dict[str, Any] = {"ok": False, "code": "ev.updatePending", "vars": {},
                                              "reason": "проверка ещё не шла"}
@@ -560,6 +565,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sessions":
             body = self._body()
             session = APP.store.create(str(body.get("title") or ""))
+            # Новая пустая сессия не должна копиться: старые пустые гасим.
+            try:
+                APP.store.prune_empty(keep=1)
+            except Exception:  # noqa: BLE001
+                pass
             return self._json(session)
 
         if path == "/api/training/add":

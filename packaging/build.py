@@ -34,7 +34,11 @@ EXE = "Nexus-AI-HARNESS.exe"
 
 
 def make_icon() -> Path:
-    """Логотип v3-harness-4: тёмная плитка с окном терминала и янтарным блоком."""
+    """Логотип v3-harness-4: тёмная плитка с окном терминала и янтарным блоком.
+
+    Для 16/20 px — отдельная упрощённая отрисовка: полный знак в 16×16
+    сливается в нечитаемое пятно.
+    """
     icon = ROOT / "packaging" / "nexus.ico"
     if icon.exists():
         return icon
@@ -69,8 +73,29 @@ def make_icon() -> Path:
     ax, ay = pt(38, 37.5)
     draw.rounded_rectangle([ax, ay, ax + 7 * scale * s, ay + 7 * scale * s],
                            radius=1.5 * scale * s, fill=(232, 163, 61, 255))
+
+    small = []
+    for size in (16, 20):
+        tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        td = ImageDraw.Draw(tile)
+        r = max(3, round(size * 0.22))
+        td.rounded_rectangle([0, 0, size - 1, size - 1], radius=r,
+                             fill=(11, 12, 14, 255))
+        # окно: одна жирная рамка сверху
+        wx0, wy0, wx1, wy1 = (round(size * 0.16), round(size * 0.16),
+                              round(size * 0.84), round(size * 0.56))
+        td.rounded_rectangle([wx0, wy0, wx1, wy1], radius=max(1, size // 12),
+                             outline=(237, 238, 240, 255),
+                             width=max(1, round(size * 0.09)))
+        # янтарный блок крупным планом — единственный цветовой акцент
+        ax0, ay0 = round(size * 0.5), round(size * 0.56)
+        td.rounded_rectangle([ax0, ay0, round(size * 0.88), round(size * 0.88)],
+                             radius=max(1, size // 10), fill=(232, 163, 61, 255))
+        small.append(tile)
+
     image.save(icon, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48),
-                            (64, 64), (128, 128), (256, 256)])
+                            (64, 64), (128, 128), (256, 256)],
+               append_images=small)
     return icon
 
 

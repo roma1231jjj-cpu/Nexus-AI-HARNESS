@@ -243,6 +243,48 @@ class Store:
         self._summary.pop(str(path), None)
         return True
 
+    def prune_empty(self, keep: int = 1) -> int:
+        """Гасит пустые сессии (без сообщений), кроме keep самых свежих.
+
+        Каждое открытие интерфейса создавало новую пустую «Новая сессия»:
+        на скриншотах владельца их копилось пять подряд. Только-что созданную
+        сессию (она самая свежая) не трогаем, старые пустые удаляем.
+        """
+        empty: list[tuple[float, Path]] = []
+        for path in self.root.glob("*.json"):
+            if not ID_RE.fullmatch(path.stem) or path.is_symlink():
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_size > MAX_SESSION_BYTES:
+                continue
+            cached = self._summary.get(str(path))
+            if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                is_empty = cached[2]["messages"] == 0
+            else:
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError, RecursionError):
+                    continue
+                messages = data.get("messages") if isinstance(data, dict) else None
+                is_empty = not messages
+            if is_empty:
+                empty.append((stat.st_mtime, path))
+        empty.sort(reverse=True)
+        removed = 0
+        for _, path in (empty[keep:] if keep else empty):
+            with _lock:
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+            self._summary.pop(str(path), None)
+            self._text.pop(str(path), None)
+            removed += 1
+        return removed
+
     def title_from(self, session: dict[str, Any], text: str) -> None:
         text = str(text or "")
         # Явно заданное имя (auto_title=False), даже равное DEFAULT_TITLE,
