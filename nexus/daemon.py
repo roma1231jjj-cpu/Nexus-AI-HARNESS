@@ -468,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._authorized():
                 return self._static("index.html", token=True)
             return self._static("index.html")
-        if path in ("/app.js", "/i18n.js", "/style.css", "/favicon.svg"):
+        if path in ("/app.js", "/display.js", "/i18n.js", "/style.css", "/favicon.svg"):
             return self._static(path)
         if path == "/api/state":
             return self._json(APP.state())

@@ -47,7 +47,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function md(text) {
-  const blocks = String(text).split(/```/);
+  // «Месиво» модели: сырые \n, \\, \uXXXX, JSON-обрывки. Только для показа,
+  // part.text остаётся нетронутым; код (``` и inline) normalize не трогает.
+  // Нормализуем до разбивки на ```-блоки: JSON с кодом внутри иначе рвётся.
+  const blocks = nexusNormalizeDisplay(String(text)).split(/```/);
   return blocks.map((chunk, i) => {
     if (i % 2 === 1) {
       const body = chunk.replace(/^[a-z0-9+#-]*\n/i, "");
@@ -752,9 +755,16 @@ function handleEvent(ev) {
         ? document.querySelector(`.msg[data-msg-id="${String(msg.id).replace(/"/g, '\\"')}"]`)
         : null;
       const holder = node && node.querySelector(".md-text");
+      const rest = part.text.slice(Math.min(prev, part.text.length));
+      // Нормализация («месиво», JSON-обрывки, \uXXXX) требует полного текста:
+      // escape может разорваться между дельтами, а JSON — собраться только к концу.
+      // Пересобираем md() только этого сообщения и только когда в куске или на
+      // стыке есть что нормализовать; чистый текст по-прежнему дописывается.
+      const messy = /[`{}"\\]/.test(rest)
+        || /\\(r|u[0-9a-fA-F]{0,3})?$/.test(part.text.slice(0, prev));
       if (holder) {
-        const rest = part.text.slice(Math.min(prev, part.text.length));
-        if (rest) holder.insertAdjacentHTML("beforeend", esc(rest).replace(/\n/g, "<br>"));
+        if (rest && !messy) holder.insertAdjacentHTML("beforeend", esc(rest).replace(/\n/g, "<br>"));
+        else if (messy) holder.innerHTML = md(part.text);
       } else {
         renderMessages();
       }
