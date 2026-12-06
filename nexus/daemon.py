@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import html
+import atexit
 import hmac
 import json
 import mimetypes
 import os
 import queue
+import signal
 import secrets
 import subprocess
 import sys
@@ -790,6 +792,7 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
             pass
         raise
     server.daemon_threads = True
+    _install_signal_handlers(server)
     print(f"Nexus-AI-HARNESS: http://{host}:{port}/  (модель: {APP.cfg.get('model') or '—'}, "
           f"режим: {APP.cfg.get('mode')})")
     try:
