@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import shutil
+import stat as stat_module
 import subprocess
 import time
 import urllib.error
@@ -30,6 +32,16 @@ STAMP = ROOT / "data" / ".update-check"
 CHECK_EVERY = 6 * 3600
 BACKUP_KEEP = 3
 BACKUP_FILES = ("config.local.json", "config.json", "hooks.json", "token")
+
+
+def _copy_with_mode(source: Path, target: Path) -> None:
+    """M1: копия наследует права оригинала — token с 0600 не превращается в 0644.
+    На Windows chmod управляет только флагом «только чтение», большего ОС не даёт."""
+    target.write_bytes(source.read_bytes())
+    try:
+        os.chmod(target, stat_module.S_IMODE(source.stat().st_mode))
+    except OSError:
+        pass
 
 
 def data_backup() -> dict[str, Any]:
@@ -50,7 +62,7 @@ def data_backup() -> dict[str, Any]:
         try:
             if not source.is_file() or source.is_symlink():
                 continue
-            target.joinpath(name).write_bytes(source.read_bytes())
+            _copy_with_mode(source, target.joinpath(name))
             copied.append(name)
         except OSError:
             continue

@@ -1,5 +1,7 @@
 import json
+import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +46,24 @@ class DataBackupTests(unittest.TestCase):
             self.assertEqual(len(names), 3, names)
             self.assertFalse(names[-1] in {"b-0", "b-1"})
             self.assertTrue((root / names[0] / "keep.txt").exists())
+
+    def test_backup_preserves_file_mode(self) -> None:
+        """M1: бэкап token с 0600 не становится 0644 — права копируются с оригинала."""
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            data.mkdir()
+            token = data / "token"
+            token.write_text("secret", encoding="utf-8")
+            try:
+                os.chmod(token, 0o600)
+            except OSError:
+                self.skipTest("chmod недоступен на этой ОС")
+            with mock.patch.object(update.config, "DATA", data):
+                result = update.data_backup()
+            self.assertTrue(result["ok"])
+            copy = Path(result["backup"]) / "token"
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode),
+                             stat.S_IMODE(token.stat().st_mode))
 
     def test_backup_without_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
