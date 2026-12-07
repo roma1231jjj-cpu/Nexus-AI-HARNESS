@@ -65,6 +65,55 @@ class DataBackupTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(copy.stat().st_mode),
                              stat.S_IMODE(token.stat().st_mode))
 
+    def test_backup_list_and_restore_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            data.mkdir()
+            (data / "config.local.json").write_text('{"v": 1}', encoding="utf-8")
+            (data / "token").write_text("t1", encoding="utf-8")
+            with mock.patch.object(update.config, "DATA", data):
+                update.data_backup()
+                (data / "config.local.json").write_text('{"v": 2}', encoding="utf-8")
+                (data / "token").write_text("t2", encoding="utf-8")
+                listing = update.backup_list()
+                self.assertEqual(len(listing["backups"]), 1)
+                name = listing["backups"][0]["name"]
+                self.assertRegex(name, r"^b-\d{8}T\d{6}Z$")
+                self.assertIn("token", listing["backups"][0]["files"])
+                result = update.backup_restore(name)
+            self.assertTrue(result["ok"])
+            self.assertEqual(sorted(result["restored"]), ["config.local.json", "token"])
+            self.assertEqual((data / "token").read_text(encoding="utf-8"), "t1")
+            self.assertEqual(json.loads((data / "config.local.json").read_text(encoding="utf-8"))["v"], 1)
+
+    def test_backup_restore_rejects_bad_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(update.config, "DATA", Path(tmp) / "data"):
+                for bad in ("../evil", "b-99999999", "b-20260101T000000X", "", "x"):
+                    result = update.backup_restore(bad)
+                    self.assertFalse(result["ok"], bad)
+
+    def test_backup_restore_ignores_foreign_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            data.mkdir()
+            (data / "token").write_text("t1", encoding="utf-8")
+            with mock.patch.object(update.config, "DATA", data):
+                update.data_backup()
+                name = update.backup_list()["backups"][0]["name"]
+                stranger = data / ".backup" / name / "dropper.exe"
+                stranger.write_text("bad", encoding="utf-8")
+                result = update.backup_restore(name)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["restored"], ["token"])
+            self.assertFalse((data / "dropper.exe").exists())
+
+    def test_backup_restore_missing_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(update.config, "DATA", Path(tmp) / "data"):
+                result = update.backup_restore("b-20260101T000000Z")
+            self.assertFalse(result["ok"])
+
     def test_backup_without_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(update.config, "DATA", Path(tmp) / "missing"):

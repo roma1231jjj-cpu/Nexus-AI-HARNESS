@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import stat as stat_module
 import subprocess
@@ -32,6 +33,7 @@ STAMP = ROOT / "data" / ".update-check"
 CHECK_EVERY = 6 * 3600
 BACKUP_KEEP = 3
 BACKUP_FILES = ("config.local.json", "config.json", "hooks.json", "token")
+BACKUP_NAME_RE = re.compile(r"^b-\d{8}T\d{6}Z$")
 
 
 def _copy_with_mode(source: Path, target: Path) -> None:
@@ -84,6 +86,72 @@ def data_backup() -> dict[str, Any]:
         except OSError:
             continue
     return {"ok": True, "backup": str(target), "files": copied}
+
+
+def backup_list() -> dict[str, Any]:
+    """Список копий из data/.backup: имя, время создания, файлы из манифеста."""
+    root = config.DATA / ".backup"
+    items: list[dict[str, Any]] = []
+    try:
+        dirs = sorted((p for p in root.iterdir()
+                       if p.is_dir() and not p.is_symlink()
+                       and BACKUP_NAME_RE.fullmatch(p.name)),
+                      key=lambda p: p.name, reverse=True)
+    except OSError:
+        dirs = []
+    for d in dirs:
+        created = ""
+        files: list[str] = []
+        try:
+            manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            if isinstance(manifest, dict):
+                created = str(manifest.get("created") or "")
+                if isinstance(manifest.get("files"), list):
+                    files = [str(x) for x in manifest["files"]]
+        except (OSError, ValueError, RecursionError):
+            pass
+        items.append({"name": d.name, "created": created, "files": files})
+    return {"ok": True, "backups": items}
+
+
+def backup_restore(name: str = "") -> dict[str, Any]:
+    """Откат критичных файлов из копии data/.backup/<name> в data/.
+
+    Восстанавливаются только имена из BACKUP_FILES: чужой файл в копии не
+    попадает в data, ссылка не разворачивается. Права копируются с копии
+    (token остаётся 0600). Токен/config применяются после перезапуска демона.
+    """
+    name = str(name or "")
+    if not BACKUP_NAME_RE.fullmatch(name):
+        return {"ok": False, "reason": "неверное имя копии",
+                "code": "ev.backupBadName", "vars": {"name": name[:40]}}
+    data = config.DATA
+    source = data / ".backup" / name
+    if not source.is_dir() or source.is_symlink():
+        return {"ok": False, "reason": "нет такой копии",
+                "code": "ev.backupNoDir", "vars": {"name": name}}
+    restored: list[str] = []
+    try:
+        entries = list(source.iterdir())
+    except OSError as exc:
+        return {"ok": False, "reason": str(exc), "code": "ev.backupRestoreFailed",
+                "vars": {"e": str(exc)}}
+    for file in entries:
+        if not file.is_file() or file.is_symlink() or file.name not in BACKUP_FILES:
+            continue
+        target = data / file.name
+        if target.is_symlink():
+            continue
+        try:
+            _copy_with_mode(file, target)
+        except OSError as exc:
+            return {"ok": False, "reason": f"{file.name}: {exc}",
+                    "code": "ev.backupRestoreFailed", "vars": {"e": str(exc)}}
+        restored.append(file.name)
+    if not restored:
+        return {"ok": False, "reason": "в копии нет критичных файлов",
+                "code": "ev.backupEmpty", "vars": {"name": name}}
+    return {"ok": True, "restored": restored, "name": name}
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
