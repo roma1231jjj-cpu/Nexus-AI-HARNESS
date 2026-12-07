@@ -62,6 +62,20 @@ check("path \\n still unwrapped (spec)", N("Файл в C:\\nexus"), "Файл �
 // часть JSON в стриме: escape раскрывается, извлечение подождёт полного текста
 check("partial json unescaped", N('{"text": "Привет\\nМи'), '{"text": "Привет' + NL + "Ми");
 
+// M3: строка-выглядящая-как-код с \\n внутри кавычек остаётся литералом
+check("code string literal kept", N('print("x\\ny")'), 'print("x\\ny")');
+check("code string console kept", N('console.log("done\\nnext")'), 'console.log("done\\nnext")');
+check("code string path kept", N('path = "C:\\temp\\next"'), 'path = "C:\\temp\\next"');
+check("code string after prose", N('Ответ готов\\nprint("a\\nb")'),
+  "Ответ готов" + NL + 'print("a\\nb")');
+check("code string double escape kept", N('print("a\\\\nb")'), 'print("a\\\\nb")');
+// обычный текст и заэкранированные кавычки без \\n внутри — как раньше
+check("prose quotes still unwrapped", N('Он сказал \\"привет\\" и уехал\\nдомой'),
+  'Он сказал "привет" и уехал' + NL + "домой");
+// JSON-строка (валидная и обрывок) по-прежнему раскрывается целиком
+check("json line still unwrapped", N('{"text": "a\\nb"}'), "a" + NL + "b");
+check("partial json with braces still unwrapped", N('{"text": "a\\nb"'), '{"text": "a' + NL + 'b"');
+
 // чистый текст стабилен при повторной нормализации
 check("clean text stable", N(N("Обычный ответ")), "Обычный ответ");
 
