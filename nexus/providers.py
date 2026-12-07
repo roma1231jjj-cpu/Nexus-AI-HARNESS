@@ -198,6 +198,7 @@ def _stream_ollama(conf: dict[str, Any], model: str, messages: list[dict[str, An
         "model": model,
         "messages": ollama_messages,
         "stream": True,
+        "think": False,
         "options": {"temperature": 0.4, "num_ctx": num_ctx},
     }
     if tools:
