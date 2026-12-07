@@ -224,9 +224,6 @@ def apply() -> dict[str, Any]:
     if before.get("dirty"):
         return {"ok": False, "reason": "есть локальные правки, обновление отложено",
                 "code": "ev.updateDirty", "vars": {}, "dirty": True}
-    if before.get("dirty"):
-        return {"ok": False, "reason": "есть локальные правки, обновление отложено",
-                "code": "ev.updateDirty", "vars": {}, "dirty": True}
     backup = data_backup()
     code, output = _git("pull", "--ff-only", timeout=180)
     after = status()
