@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import shutil
 import threading
 import time
 import unittest
@@ -778,6 +779,22 @@ class StoreSearchCacheTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in s.search("уже без него")], [a["id"]])
             s.delete(a["id"])
             self.assertIsNone(s._session_text(a["id"]))
+
+
+class DisplayNodeTests(unittest.TestCase):
+    """Node-тесты display.js запускаются общим unittest-прогоном."""
+
+    def test_display_js_via_node(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("node не найден")
+        script = Path(__file__).with_name("test_display.js")
+        done = subprocess.run(
+            ["node", str(script)],
+            capture_output=True, text=True, timeout=60,
+            encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("ALL DISPLAY TESTS OK", done.stdout)
 
 
 class McpProgressTests(unittest.TestCase):

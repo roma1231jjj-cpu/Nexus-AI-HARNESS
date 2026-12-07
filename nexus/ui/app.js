@@ -869,11 +869,20 @@ function handleEvent(ev) {
       // стыке есть что нормализовать; чистый текст по-прежнему дописывается.
       const messy = /[`{}"\\]/.test(rest)
         || /\\(r|u[0-9a-fA-F]{0,3})?$/.test(part.text.slice(0, prev));
+      // Пересборка md() дорогая (нормализация + reflow innerHTML); стрим с
+      // кавычками/скобками попадает в messy на каждый токен, поэтому полная
+      // пересборка не чаще раза в 150 мс, догоняющий таймер добивает хвост.
       if (holder) {
         if (rest && !messy) holder.insertAdjacentHTML("beforeend", esc(rest).replace(/\n/g, "<br>"));
         else if (messy) {
-          holder.innerHTML = md(part.text);
-          addCodeCopy(holder);
+          const render = () => {
+            holder.innerHTML = md(part.text);
+            holder.dataset.mdAt = String(performance.now());
+            addCodeCopy(holder);
+          };
+          clearTimeout(holder._mdTimer);
+          if (performance.now() - Number(holder.dataset.mdAt || 0) >= 150) render();
+          else holder._mdTimer = setTimeout(render, 150);
         }
       } else {
         renderMessages();
