@@ -560,6 +560,30 @@ class McpOrphanTests(unittest.TestCase):
                 proc.kill()
         self.assertNotIn(proc.pid, mcp_module._LIVE_PIDS)
 
+    def test_orphan_kill_is_parallel(self) -> None:
+        """M2: сигналы рассылаются параллельно — время не растёт с числом процессов."""
+        from nexus import mcp as mcp_module
+        real_kill = mcp_module._kill_pid_tree
+        real_alive = mcp_module._alive
+
+        def fake_kill_tree(_pid: int) -> None:
+            time.sleep(0.3)
+
+        try:
+            mcp_module._kill_pid_tree = fake_kill_tree
+            mcp_module._alive = lambda pid: False
+            for pid in (7001, 7002, 7003, 7004):
+                mcp_module._track_pid(pid)
+            started = time.monotonic()
+            mcp_module.kill_orphans()
+            spent = time.monotonic() - started
+        finally:
+            mcp_module._kill_pid_tree = real_kill
+            mcp_module._alive = real_alive
+        # последовательно было бы ~1.2 с (4 × 0.3), параллельно — ~0.3 с
+        self.assertLess(spent, 1.0, spent)
+        self.assertEqual(mcp_module._LIVE_PIDS, set())
+
     def test_kill_tree_posix_leader_and_nonleader(self) -> None:
         # POSIX-путь _kill_pid_tree после фикса B2: путь ищется по фиксер-кейсам
         # не в реальном Linux: не-лидер убивается по pid, лидер — по группе,

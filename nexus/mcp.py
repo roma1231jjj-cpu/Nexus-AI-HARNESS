@@ -59,6 +59,18 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _reap(pid: int) -> None:
+    """Забирает статус зомби-ребёнка: os.kill(pid, 0) считает зомби живым,
+    из-за чего мягкое ожидание всегда выжидало весь SOFT_KILL_WAIT."""
+    wnohang = getattr(os, "WNOHANG", None)
+    if wnohang is None:
+        return
+    try:
+        os.waitpid(pid, wnohang)
+    except (OSError, ValueError):
+        pass
+
+
 def _kill_tree_posix(pid: int) -> None:
     # Некорневой killpg для не-лидера кидает ProcessLookupError и цель теряется
     # молча: групповой сигнал — только если процесс сам лидер, иначе по pid.
@@ -75,6 +87,7 @@ def _kill_tree_posix(pid: int) -> None:
         return
     deadline = time.time() + SOFT_KILL_WAIT
     while time.time() < deadline:
+        _reap(pid)
         if not _alive(pid):
             return
         time.sleep(0.05)
@@ -95,15 +108,58 @@ def _kill_pid_tree(pid: int) -> None:
         _kill_tree_posix(pid)
 
 
+def _hard_kill(pid: int) -> None:
+    """Принудительное убийство без мягкого окна: применяется, когда время вышло."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=10)
+        else:
+            leader = False
+            try:
+                leader = os.getpgid(pid) == pid
+            except (OSError, AttributeError):
+                pass
+            if leader:
+                os.killpg(pid, SIGKILL_SIG)
+            else:
+                os.kill(pid, SIGKILL_SIG)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _kill_orphan_one(pid: int) -> None:
+    try:
+        _kill_pid_tree(pid)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _reap(pid)
+    if not _alive(pid):
+        return
+    _hard_kill(pid)
+
+
 def kill_orphans() -> None:
-    """Гасит все живые процессы MCP-серверов: вызывается при exit демона."""
+    """Гасит все живые процессы MCP-серверов: вызывается при exit демона.
+
+    M2: раньше — 2 с мягкого ожидания на каждый процесс (4 сервера → 8 с на
+    закрытии приложения). Теперь сигналы рассылаются параллельно, а ожидание
+    одно на всех: ~SOFT_KILL_WAIT при любом числе процессов."""
     with _PID_LOCK:
         pids = list(_LIVE_PIDS)
+    if not pids:
+        return
+    workers = [threading.Thread(target=_kill_orphan_one, args=(pid,), daemon=True)
+               for pid in pids]
+    for worker in workers:
+        worker.start()
+    deadline = time.time() + SOFT_KILL_WAIT + 1.0
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.time()))
     for pid in pids:
-        try:
-            _kill_pid_tree(pid)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if _alive(pid):
+            _hard_kill(pid)
+        _reap(pid)
         _forget_pid(pid)
 
 
