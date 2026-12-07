@@ -486,6 +486,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path)
         if path == "/api/state":
             return self._json(APP.state())
+        if path == "/api/backup":
+            return self._json(update.backup_list())
         if path == "/api/training":
             return self._json(training.stats())
         if path == "/api/training/status":
@@ -642,6 +644,11 @@ class Handler(BaseHTTPRequestHandler):
             result = update.apply()
             APP.update_state = update.check(force=True)
             return self._json({**result, "state": APP.update_state})
+
+        if path == "/api/backup/restore":
+            body = self._body()
+            result = update.backup_restore(str(body.get("name") or ""))
+            return self._json(result, 200 if result.get("ok") else 400)
 
         if path == "/api/config":
             body = self._body()

@@ -93,6 +93,99 @@ function codeText(obj, field) {
 
 const evText = (part) => codeText(part, "text");
 
+const messageText = (msg) => (Array.isArray(msg && msg.parts) ? msg.parts : [])
+  .filter((p) => p && p.type === "text")
+  .map((p) => String(p.text || "")).join("\n").trim();
+
+async function copyToClipboard(text, btn) {
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(String(text));
+    ok = true;
+  } catch {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = String(text);
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand("copy");
+      ta.remove();
+    } catch { ok = false; }
+  }
+  if (btn) {
+    const prev = btn.textContent;
+    btn.textContent = ok ? t("copied") : t("copyFailed");
+    setTimeout(() => { btn.textContent = prev; }, 1500);
+  }
+}
+
+function addCodeCopy(holder) {
+  if (!holder) return;
+  holder.querySelectorAll("pre").forEach((pre) => {
+    if (pre.dataset.copyBtn) return;
+    pre.dataset.copyBtn = "1";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "copy-btn code-copy";
+    btn.textContent = t("copy");
+    btn.setAttribute("aria-label", t("copy"));
+    btn.onclick = () => copyToClipboard(pre.textContent, btn);
+    const wrap = document.createElement("div");
+    wrap.className = "code-wrap";
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    wrap.appendChild(btn);
+  });
+}
+
+function exportMarkdown() {
+  const session = state.session;
+  if (!session || !Array.isArray(session.messages) || !session.messages.length) {
+    notify(t("exportEmpty"));
+    return;
+  }
+  const title = session.title || t("newChat");
+  const lines = ["# " + title, ""];
+  session.messages.forEach((msg) => {
+    if (!msg || msg.role === "tool") return;
+    const parts = Array.isArray(msg.parts) ? msg.parts : [];
+    const texts = parts.filter((p) => p && p.type === "text")
+      .map((p) => String(p.text || "")).filter(Boolean);
+    const calls = parts.filter((p) => p && p.type === "tool_call");
+    if (!texts.length && !calls.length) return;
+    lines.push("## " + (msg.role === "user" ? t("exportUser") : "Nexus"), "");
+    texts.forEach((text) => lines.push(text, ""));
+    calls.forEach((call) => {
+      lines.push("```", String(call.tool || "") + " " + shortJson(call.input || {}), "```", "");
+    });
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = String(title).replace(/[^\w\u0400-\u04FF-]+/g, "_").slice(0, 60) + ".md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function restoreBackup() {
+  const data = await api("/api/backup");
+  const items = Array.isArray(data.backups) ? data.backups : [];
+  if (!items.length) {
+    notify(t("restoreNone"));
+    return;
+  }
+  const latest = items[0];
+  const files = (Array.isArray(latest.files) ? latest.files : []).join(", ");
+  if (!confirm(t("restoreConfirm", { name: latest.name, files }))) return;
+  const res = await api("/api/backup/restore", { name: latest.name });
+  if (res.ok) notify(t("restoreDone", { n: (res.restored || []).length }));
+  else notify(t("restoreFailed", { e: codeText(res, "reason") || t("unknownReason") }), true);
+}
+
 let bannerTimer = null;
 let bannerSticky = false;
 function notify(message, sticky) {
@@ -454,6 +547,7 @@ function messageNode(msg, results) {
     const holder = document.createElement("div");
     holder.className = "md-text";
     holder.innerHTML = md(part.text);
+    addCodeCopy(holder);
     bubble.appendChild(holder);
   });
   parts.filter((p) => p && p.type === "tool_call").forEach((call) => {
@@ -465,6 +559,19 @@ function messageNode(msg, results) {
     div.textContent = evText(err);
     bubble.appendChild(div);
   });
+
+  if (msg.role === "assistant" && messageText(msg)) {
+    const bar = document.createElement("div");
+    bar.className = "msg-actions";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "copy-btn";
+    btn.textContent = t("copy");
+    btn.setAttribute("aria-label", t("copy"));
+    btn.onclick = () => copyToClipboard(messageText(msg), btn);
+    bar.appendChild(btn);
+    bubble.appendChild(bar);
+  }
 
   if (!bubble.childNodes.length) {
     bubble.innerHTML = '<div class="sk-msg"><div class="skeleton" style="width:100%"></div><div class="skeleton" style="width:80%"></div><div class="skeleton" style="width:45%"></div></div>';
@@ -764,7 +871,10 @@ function handleEvent(ev) {
         || /\\(r|u[0-9a-fA-F]{0,3})?$/.test(part.text.slice(0, prev));
       if (holder) {
         if (rest && !messy) holder.insertAdjacentHTML("beforeend", esc(rest).replace(/\n/g, "<br>"));
-        else if (messy) holder.innerHTML = md(part.text);
+        else if (messy) {
+          holder.innerHTML = md(part.text);
+          addCodeCopy(holder);
+        }
       } else {
         renderMessages();
       }
@@ -1198,6 +1308,8 @@ $("seedBtn").onclick = () => guard(seedTraining);
 $("startTrainBtn").onclick = () => guard(startTraining);
 $("stopTrainBtn").onclick = () => guard(stopTraining);
 $("fileBtn").onclick = () => $("fileInput").click();
+$("exportBtn").onclick = () => guard(exportMarkdown);
+$("restoreBtn").onclick = () => guard(restoreBackup);
 
 $("fileInput").onchange = (ev) => {
   const files = [...ev.target.files];
