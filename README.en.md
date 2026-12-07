@@ -6,6 +6,18 @@
 
 ![Dark theme](docs/theme-dark.png)
 
+## What's new in 1.2.4
+
+The closing wave of the fourth audit:
+
+- **Restore from `data/.backup` in the UI.** A rollback button in the header lists the copies, asks for confirmation and puts the critical files back with their original permissions; foreign files are rejected. Copies were already made before every update — now you can actually recover from them.
+- **Copying.** A button on every assistant reply and code block, clipboard with a fallback, a toast confirmation.
+- **Markdown export.** A `<title>.md` file with the whole conversation and tool calls.
+- **Calm streaming.** Replies re-render at most once per 150 ms even with quotes in the text — 30 deltas yield 11 re-renders instead of 31, the final text is complete.
+- **One test run.** display.js node checks joined the unittest suite: 65 tests in a single run.
+
+Full list — in [release-notes-1.2.4.md](release-notes-1.2.4.md) (RU).
+
 ## What's new in 1.2.3
 
 Reliability and speed release from the third audit:
