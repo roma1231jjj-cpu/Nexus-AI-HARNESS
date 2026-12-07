@@ -412,6 +412,21 @@ html, body {
 }
 [data-theme="light"] .bubble pre { background: var(--nx-bg-canvas); }
 
+.code-wrap { position: relative; }
+.code-wrap .copy-btn { position: absolute; top: 6px; right: 6px; opacity: 0.65; }
+.code-wrap .copy-btn:hover { opacity: 1; }
+.msg-actions { margin-top: 6px; display: flex; gap: 6px; }
+.copy-btn {
+  border: 1px solid var(--nx-border-default);
+  border-radius: var(--radius-chip);
+  background: var(--nx-bg-canvas);
+  color: var(--nx-text-secondary);
+  font: 500 11px/14px var(--sans, system-ui, sans-serif);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.copy-btn:hover { border-color: var(--nx-border-strong); color: var(--nx-text-primary); background: var(--nx-bg-raised); }
+
 .plan-block {
   border-left: 2px solid var(--nx-accent-base);
   padding-left: 12px;
