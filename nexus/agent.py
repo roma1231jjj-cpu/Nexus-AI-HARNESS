@@ -6,12 +6,26 @@ import queue
 import re
 import threading
 import time
+import os
 from pathlib import Path
 from typing import Any
 
 from . import config, protocol, providers, tools
 from .browser import BrowserHub
 from .store import Store
+
+
+def _log(message: str) -> None:
+    """Минимальный лог воркера в data/daemon.log: потеря сообщения не должна проходить молча."""
+    try:
+        config.DATA.mkdir(parents=True, exist_ok=True)
+        path = config.DATA / "daemon.log"
+        if path.exists() and path.stat().st_size > 1024 * 1024:
+            os.replace(path, path.with_suffix(".log.1"))
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} agent: {message}\n")
+    except OSError:
+        pass
 
 
 class SessionBus:
@@ -223,11 +237,20 @@ class Runner:
     def is_running(self, session_id: str) -> bool:
         return bool(self._running.get(session_id))
 
+    def running_ids(self) -> set[str]:
+        """Идентификаторы сессий с живым ходом: prune_empty их не трогает."""
+        with self._lock:
+            return {sid for sid, on in self._running.items() if on}
+
     # ---------------------------------------------------------------- воркер
     def _turn_worker(self, session_id: str, text: str, cfg: dict[str, Any]) -> None:
         try:
             session = self.store.get(session_id)
             if session is None:
+                # B1: молчаливый return скрывал потерю сообщения (сессию удалили
+                # между POST и стартом воркера). Теперь факт — в daemon.log.
+                _log(f"ход отменён: сессия {session_id} удалена до старта воркера, "
+                     f"сообщение не доставлено ({len(text)} симв.)")
                 return
             self.store.title_from(session, text)
 

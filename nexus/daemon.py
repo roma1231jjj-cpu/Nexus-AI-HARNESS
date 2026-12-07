@@ -32,6 +32,9 @@ UI_DIR = config.UI_DIR
 MAX_BODY = 24 * 1024 * 1024
 MAX_MESSAGE_CHARS = 200_000
 SEARCH_QUERY_LIMIT = 200
+# prune_empty на каждый POST — glob+stat под локом: гасим пустые не чаще раза
+# в 5 минут (после создания сессии; на старте демона чистим всегда).
+PRUNE_INTERVAL = 300.0
 
 
 def _token() -> str:
@@ -124,6 +127,7 @@ class App:
         ]
         self.runner = Runner(self.store, self.bus, self.hub, self.hooks)
         self._lock = threading.Lock()
+        self._last_prune = 0.0
         # Пять «Новая сессия» подряд не копятся: чистим пустые на старте.
         try:
             self.store.prune_empty(keep=1)
@@ -165,6 +169,16 @@ class App:
             self.update_state = update.check()
         except Exception as exc:  # noqa: BLE001
             self.update_state = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+    def prune_sessions(self, protect: set[str] | None = None) -> None:
+        now = time.monotonic()
+        if now - self._last_prune < PRUNE_INTERVAL:
+            return
+        self._last_prune = now
+        try:
+            self.store.prune_empty(keep=1, protect=protect)
+        except Exception:  # noqa: BLE001
+            pass
 
     def refresh(self, patch: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
@@ -566,10 +580,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             session = APP.store.create(str(body.get("title") or ""))
             # Новая пустая сессия не должна копиться: старые пустые гасим.
-            try:
-                APP.store.prune_empty(keep=1)
-            except Exception:  # noqa: BLE001
-                pass
+            # B1: только что созданную и все сессии с живым ходом не трогаем —
+            # иначе вторая вкладка/двойной клик удаляли чужую сессию.
+            APP.prune_sessions({str(session.get("id") or "")} | APP.runner.running_ids())
             return self._json(session)
 
         if path == "/api/training/add":

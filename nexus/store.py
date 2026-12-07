@@ -7,6 +7,7 @@ import math
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -243,13 +244,21 @@ class Store:
         self._summary.pop(str(path), None)
         return True
 
-    def prune_empty(self, keep: int = 1) -> int:
+    def prune_empty(self, keep: int = 1, min_age: float = 900.0,
+                    protect: set[str] | None = None) -> int:
         """Гасит пустые сессии (без сообщений), кроме keep самых свежих.
 
         Каждое открытие интерфейса создавало новую пустую «Новая сессия»:
-        на скриншотах владельца их копилось пять подряд. Только-что созданную
-        сессию (она самая свежая) не трогаем, старые пустые удаляем.
+        на скриншотах владельца их копилось пять подряд.
+
+        B1: сессия нужна не только тому, кто её создал. Две вкладки, двойной
+        клик и сообщение сразу после создания — чужая пустая сессия не
+        удаляется, пока ей меньше min_age секунд; protect — идентификаторы,
+        запрещённые к удалению в любом возрасте (свежесозданная и все, где
+        прямо сейчас идёт ход воркера).
         """
+        keep_set = {str(x) for x in (protect or set()) if isinstance(x, str)}
+        now = time.time()
         empty: list[tuple[float, Path]] = []
         for path in self.root.glob("*.json"):
             if not ID_RE.fullmatch(path.stem) or path.is_symlink():
@@ -271,6 +280,10 @@ class Store:
                 messages = data.get("messages") if isinstance(data, dict) else None
                 is_empty = not messages
             if is_empty:
+                if path.stem in keep_set:
+                    continue
+                if min_age > 0 and now - stat.st_mtime < min_age:
+                    continue
                 empty.append((stat.st_mtime, path))
         empty.sort(reverse=True)
         removed = 0

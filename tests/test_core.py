@@ -19,7 +19,7 @@ from unittest import mock
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from nexus import cli, config, protocol, safety, store, tools, training
+from nexus import agent, cli, config, protocol, safety, store, tools, training
 from nexus.mcp import McpError, McpHub, McpServer
 
 
@@ -640,7 +640,7 @@ class McpOrphanTests(unittest.TestCase):
 
 
 class PruneEmptySessionsTests(unittest.TestCase):
-    """Пять «Новая сессия» подряд больше не копятся."""
+    """Пять «Новая сессия» подряд не копятся, но чужие живые сессии не удаляются."""
 
     def test_prune_keeps_newest_empty_and_nonempty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -653,7 +653,7 @@ class PruneEmptySessionsTests(unittest.TestCase):
             s.save(filled)
             time.sleep(0.01)
             newest_empty = s.create()
-            removed = s.prune_empty(keep=1)
+            removed = s.prune_empty(keep=1, min_age=0)
             self.assertEqual(removed, 2)
             remaining = {r["id"] for r in s.list()}
             self.assertIn(filled["id"], remaining)
@@ -665,8 +665,75 @@ class PruneEmptySessionsTests(unittest.TestCase):
             s = store.Store(Path(tmp))
             s.create()
             s.create()
-            self.assertEqual(s.prune_empty(keep=0), 2)
+            self.assertEqual(s.prune_empty(keep=0, min_age=0), 2)
             self.assertEqual(s.list(), [])
+
+    def test_prune_min_age_spares_fresh_empty(self) -> None:
+        """B1: пустая сессия моложе 900 с не удаляется даже без protect."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            a = s.create()
+            b = s.create()
+            self.assertEqual(s.prune_empty(keep=1), 0)
+            remaining = {r["id"] for r in s.list()}
+            self.assertEqual(remaining, {a["id"], b["id"]})
+
+    def test_prune_aged_empty_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            old = s.create()
+            fresh = s.create()
+            aged = time.time() - 1800
+            os.utime(s.root / f"{old['id']}.json", (aged, aged))
+            removed = s.prune_empty(keep=0)
+            self.assertEqual(removed, 1)
+            remaining = {r["id"] for r in s.list()}
+            self.assertIn(fresh["id"], remaining)
+            self.assertNotIn(old["id"], remaining)
+
+    def test_prune_protect_overrides_keep_and_age(self) -> None:
+        """B1: protect сохраняет сессию в любом возрасте; чужие старые гасятся."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            a = s.create()
+            b = s.create()
+            aged = time.time() - 1800
+            for sid in (a["id"], b["id"]):
+                os.utime(s.root / f"{sid}.json", (aged, aged))
+            removed = s.prune_empty(keep=0, protect={a["id"]})
+            self.assertEqual(removed, 1)
+            remaining = {r["id"] for r in s.list()}
+            self.assertIn(a["id"], remaining)
+            self.assertNotIn(b["id"], remaining)
+
+    def test_two_creates_keep_first_empty(self) -> None:
+        """B1, живой сценарий аудита: два POST /api/sessions подряд — первая
+        пустая сессия не удаляется (protect созданной + min_age)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            first = s.create()
+            second = s.create()
+            s.prune_empty(keep=1, protect={second["id"]})
+            remaining = {r["id"] for r in s.list()}
+            self.assertIn(first["id"], remaining)
+            self.assertIn(second["id"], remaining)
+
+    def test_running_ids_protected(self) -> None:
+        """B1: сессия с живым ходом воркера не гасится prune_empty."""
+        with tempfile.TemporaryDirectory() as tmp:
+            s = store.Store(Path(tmp))
+            running = s.create()
+            other = s.create()
+            aged = time.time() - 1800
+            for sid in (running["id"], other["id"]):
+                os.utime(s.root / f"{sid}.json", (aged, aged))
+            runner = agent.Runner(s, agent.SessionBus(), None)
+            runner._running[running["id"]] = True
+            removed = s.prune_empty(keep=0, protect=runner.running_ids())
+            self.assertEqual(removed, 1)
+            remaining = {r["id"] for r in s.list()}
+            self.assertIn(running["id"], remaining)
+            self.assertNotIn(other["id"], remaining)
 
 
 class StoreSearchCacheTests(unittest.TestCase):
