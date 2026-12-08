@@ -555,7 +555,7 @@ function messageNode(msg, results) {
   });
   parts.filter((p) => p && p.type === "error").forEach((err) => {
     const div = document.createElement("div");
-    div.className = "pill warn";
+    div.className = "badge warn";
     div.textContent = evText(err);
     bubble.appendChild(div);
   });
@@ -603,7 +603,7 @@ function showLogin(message) {
   input.className = "pick login-input";
   input.autocomplete = "off";
   const btn = document.createElement("button");
-  btn.className = "btn allow";
+  btn.className = "btn";
   btn.textContent = t("loginBtn");
   const tryLogin = async () => {
     const token = input.value.trim();
@@ -668,7 +668,7 @@ function showCatsSkeleton() {
   if (!box || box.children.length) return;
   for (let i = 0; i < 6; i++) {
     const card = document.createElement("div");
-    card.className = "cat";
+    card.className = "cat card marks";
     card.innerHTML =
       '<div class="skeleton sk-row" style="width:55%"></div>' +
       '<div class="skeleton sk-row" style="width:35%;margin-top:8px"></div>' +
@@ -1039,7 +1039,11 @@ async function send() {
 /* ------------------------------------------------------------------ обучение */
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.onclick = () => {
-    document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("active", item === tab));
+    document.querySelectorAll(".tab").forEach((item) => {
+      const active = item === tab;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
     const train = tab.dataset.view === "train";
     $("stream").hidden = train;
     $("composerEl").hidden = train;
@@ -1113,7 +1117,7 @@ function renderCats() {
   cats.forEach((cat) => {
     const on = state.selectedCats.has(cat.id);
     const card = document.createElement("div");
-    card.className = "cat" + (on ? " on" : "");
+    card.className = "cat card marks" + (on ? " is-selected" : "");
     card.setAttribute("role", "button");
     card.setAttribute("aria-pressed", String(on));
     card.tabIndex = 0;
@@ -1138,7 +1142,7 @@ function renderCats() {
     };
     const plus = document.createElement("button");
     plus.type = "button";
-    plus.className = "plus";
+    plus.className = "chip plus";
     plus.textContent = "+";
     plus.title = t("addToCat");
     plus.setAttribute("aria-label", t("addToCat"));
@@ -1418,6 +1422,39 @@ $("themeBtn").onclick = () => {
   localStorage.setItem("nexus-theme", next.id);
 };
 
+// движение и плотность — контракт v3: data-motion и data-density на корне
+const paintMotion = () => {
+  const btn = $("motionBtn");
+  if (!btn) return;
+  const on = (document.documentElement.dataset.motion || "on") !== "off";
+  btn.setAttribute("aria-pressed", String(on));
+  btn.title = t("motionTitle");
+  btn.setAttribute("aria-label", t("motionTitle"));
+};
+$("motionBtn").onclick = () => {
+  const root = document.documentElement;
+  const on = (root.dataset.motion || "on") !== "off";
+  root.dataset.motion = on ? "off" : "on";
+  localStorage.setItem("nexus-motion", on ? "off" : "on");
+  paintMotion();
+};
+
+const paintDensity = () => {
+  const btn = $("densityBtn");
+  if (!btn) return;
+  const compact = document.documentElement.dataset.density === "compact";
+  btn.setAttribute("aria-pressed", String(compact));
+  btn.title = t("densityTitle");
+  btn.setAttribute("aria-label", t("densityTitle"));
+};
+$("densityBtn").onclick = () => {
+  const root = document.documentElement;
+  const compact = root.dataset.density !== "compact";
+  root.dataset.density = compact ? "compact" : "comfortable";
+  localStorage.setItem("nexus-density", compact ? "compact" : "comfortable");
+  densityPaint();
+};
+
 $("reloadModels").onclick = () => guard(loadModels);
 
 function paintVersion() {
@@ -1448,6 +1485,8 @@ async function boot() {
   const theme = THEMES.find((item) => item.id === saved) || THEMES[0];
   document.documentElement.dataset.theme = theme.id;
   paintTheme();
+  paintMotion();
+  paintDensity();
 
   const data = await api("/api/state");
   state.cfg = data.config;
@@ -1534,6 +1573,8 @@ window.addEventListener("unhandledrejection", (ev) => {
 
 window.onNexusLangChange = () => {
   paintTheme();
+  paintMotion();
+  paintDensity();
   paintVersion();
   const search = $("sessionSearch");
   if (search) search.placeholder = t("searchPlaceholder");
