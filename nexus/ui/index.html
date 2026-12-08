@@ -1,93 +1,105 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" data-theme="dark" data-density="comfortable" data-motion="on">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Nexus-Harness</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script>
-  // Тема применяется до первой отрисовки: иначе светлая вспышка при запуске.
+  // Тема, плотность и движение применяются до первой отрисовки: иначе вспышка
+  // не той темы при запуске. Значения — из localStorage, контракт v3:
+  // data-theme="dark|light" · data-density="comfortable|compact" · data-motion="on|off".
   try {
     var nexusTheme = localStorage.getItem("nexus-theme") || "dark";
     if (["dark", "light"].indexOf(nexusTheme) >= 0) {
       document.documentElement.dataset.theme = nexusTheme;
     }
+    var nexusDensity = localStorage.getItem("nexus-density");
+    if (nexusDensity === "compact") {
+      document.documentElement.dataset.density = "compact";
+    }
+    var nexusMotion = localStorage.getItem("nexus-motion");
+    document.documentElement.dataset.motion = nexusMotion === "off" ? "off" : "on";
   } catch (e) {}
 </script>
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/components.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar panel">
+  <aside class="card sidebar">
     <div class="brand">
-      <div class="logo" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B0C0E"/><g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" transform="translate(3.84 3.84) scale(0.88)"><rect x="8" y="14" width="48" height="36" rx="5" stroke="#EDEEF0"/><circle cx="14.5" cy="18.5" r="1.7" fill="#6E7681" stroke="none"/><circle cx="20.5" cy="18.5" r="1.7" fill="#6E7681" stroke="none"/><line x1="9" y1="23.5" x2="55" y2="23.5" stroke="#6E7681" stroke-width="2.5"/><line x1="14" y1="32" x2="34" y2="32" stroke="#EDEEF0"/><line x1="14" y1="41" x2="27" y2="41" stroke="#EDEEF0"/><rect x="38" y="37.5" width="7" height="7" rx="1.5" fill="#E8A33D" stroke="none"/></g></svg></div>
+      <div class="logo" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B0C0E"/><g fill="none" stroke-width="4" stroke-linecap="square" stroke-linejoin="miter" transform="translate(3.84 3.84) scale(0.88)"><rect x="8" y="14" width="48" height="36" rx="5" stroke="#EDEEF0"/><circle cx="14.5" cy="18.5" r="1.7" fill="#6E9BFF" stroke="none"/><circle cx="20.5" cy="18.5" r="1.7" fill="#6E9BFF" stroke="none"/><line x1="9" y1="23.5" x2="55" y2="23.5" stroke="#6E9BFF" stroke-width="2.5"/><line x1="14" y1="32" x2="34" y2="32" stroke="#EDEEF0"/><line x1="14" y1="41" x2="27" y2="41" stroke="#EDEEF0"/><rect x="38" y="37.5" width="7" height="7" rx="1.5" fill="#6E9BFF" stroke="none"/></g></svg></div>
       <div>
         <div class="brand-name">Nexus-AI-HARNESS</div>
         <div class="brand-sub" data-i18n="brandSub">агент с доступом к ПК</div>
       </div>
     </div>
 
-    <button class="new-chat" id="newSession" data-i18n="newSession">Новый диалог</button>
+    <button class="btn btn-2 new-chat" id="newSession" data-i18n="newSession">Новый диалог</button>
 
     <div class="side-label" data-i18n="sessions">Сессии</div>
-    <input id="sessionSearch" class="search" data-i18n-placeholder="searchPlaceholder" placeholder="Поиск по диалогам…" autocomplete="off">
+    <input id="sessionSearch" class="input search" data-i18n-placeholder="searchPlaceholder" placeholder="Поиск по диалогам…" autocomplete="off">
     <div class="sessions" id="sessions"></div>
 
     <div class="side-label" id="todoLabel" data-i18n="plan" hidden>План</div>
     <div class="todos" id="todos"></div>
 
     <div class="side-foot">
-      <div class="sig">Nexus × АутSquad</div>
-      <div class="sig-sub" id="versionLabel">локальный демон</div>
+      <div class="foot-sig">Nexus × АутSquad</div>
+      <div class="foot-sub" id="versionLabel">локальный демон</div>
     </div>
   </aside>
 
   <main class="main">
-    <header class="topbar panel">
-      <div class="modes" id="modes"></div>
+    <header class="card topbar">
+      <div class="seg" id="modes"></div>
 
       <div class="pickers">
         <select id="provider" class="pick" data-i18n-title="providerTitle" title="Провайдер"></select>
         <input id="model" class="pick model" list="modelList" data-i18n-placeholder="modelPlaceholder" placeholder="модель">
         <datalist id="modelList"></datalist>
-        <button class="pick ghost" id="reloadModels" data-i18n-title="reloadModelsTitle" data-i18n-label="reloadModelsTitle" title="Обновить список моделей"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
+        <button class="pick ghost" id="reloadModels" data-i18n-title="reloadModelsTitle" data-i18n-label="reloadModelsTitle" title="Обновить список моделей"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
       </div>
 
-      <div class="tabs">
-        <button class="tab active" data-view="chat" data-i18n="tabChat">Чат</button>
-        <button class="tab" data-view="train" data-i18n="tabTrain">Обучение</button>
+      <div class="seg tabs">
+        <button class="tab" data-view="chat" data-i18n="tabChat" aria-pressed="true">Чат</button>
+        <button class="tab" data-view="train" data-i18n="tabTrain" aria-pressed="false">Обучение</button>
       </div>
       <div class="spacer"></div>
 
       <div class="top-right">
+        <button class="icon-btn" id="motionBtn" aria-pressed="true" data-i18n-title="motionTitle" data-i18n-label="motionTitle" title="Анимации"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/></svg></button>
+        <button class="icon-btn" id="densityBtn" aria-pressed="false" data-i18n-title="densityTitle" data-i18n-label="densityTitle" title="Плотность"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
         <button class="icon-btn" id="langBtn" data-i18n-title="langTitle" data-i18n-label="langTitle" title="Язык интерфейса">EN</button>
-        <button class="icon-btn" id="exportBtn" data-i18n-title="exportTitle" data-i18n-label="exportTitle" title="Экспорт диалога в Markdown"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2.5v7M5.5 7 8 9.5 10.5 7M3 12.5h10"/></svg></button>
-        <button class="icon-btn" id="restoreBtn" data-i18n-title="restoreTitle" data-i18n-label="restoreTitle" title="Откат из data/.backup"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 1 1.6 3.9M2.5 2.5v3h3"/></svg></button>
-        <button class="icon-btn" id="stopBtn" data-i18n-title="stopTitle" data-i18n-label="stopTitle" title="Остановить" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
-        <button class="icon-btn" id="updateBtn" data-i18n-title="updateTitle" data-i18n-label="updateTitle" title="Обновление из git"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
-        <button class="icon-btn" id="themeBtn" data-i18n-title="themeTitle" data-i18n-label="themeTitle" title="Тема"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/></svg></button>
+        <button class="icon-btn" id="exportBtn" data-i18n-title="exportTitle" data-i18n-label="exportTitle" title="Экспорт диалога в Markdown"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M5.5 7 8 9.5 10.5 7M3 12.5h10"/></svg></button>
+        <button class="icon-btn" id="restoreBtn" data-i18n-title="restoreTitle" data-i18n-label="restoreTitle" title="Откат из data/.backup"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 1 1.6 3.9M2.5 2.5v3h3"/></svg></button>
+        <button class="icon-btn" id="stopBtn" data-i18n-title="stopTitle" data-i18n-label="stopTitle" title="Остановить" hidden><svg class="ic sm solid" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+        <button class="icon-btn" id="updateBtn" data-i18n-title="updateTitle" data-i18n-label="updateTitle" title="Обновление из git"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
+        <button class="icon-btn" id="themeBtn" data-i18n-title="themeTitle" data-i18n-label="themeTitle" title="Тема"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/></svg></button>
       </div>
     </header>
 
-    <div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
+    <div class="alert warn banner" id="banner" role="status" aria-live="polite" hidden></div>
 
     <section class="stream" id="stream" role="log"></section>
 
     <section class="train" id="trainView" hidden>
-      <div class="train-head panel">
+      <div class="card train-head">
         <div>
           <div class="train-title" data-i18n="trainMaterials">Материалы для обучения</div>
           <div class="mut small" id="trainSummary" data-i18n="trainNoCats">разделы не выбраны</div>
         </div>
         <div class="train-actions">
-          <button class="btn ghost" id="seedBtn" data-i18n="seedBtn" data-i18n-title="seedTitle" title="Заполнить разделы нашими материалами">Базовый минимум</button>
-          <button class="btn ghost" id="composeBtn" data-i18n="composeBtn">Собрать датасет</button>
-          <button class="btn ghost" id="stopTrainBtn" data-i18n="stopBtnSmall" hidden>Остановить</button>
-          <button class="btn allow" id="startTrainBtn" data-i18n="startTrain">Начать обучение</button>
+          <button class="btn btn-sm btn-2" id="seedBtn" data-i18n="seedBtn" data-i18n-title="seedTitle" title="Заполнить разделы нашими материалами">Базовый минимум</button>
+          <button class="btn btn-sm btn-2" id="composeBtn" data-i18n="composeBtn">Собрать датасет</button>
+          <button class="btn btn-sm btn-2" id="stopTrainBtn" data-i18n="stopBtnSmall" hidden>Остановить</button>
+          <button class="btn btn-sm" id="startTrainBtn" data-i18n="startTrain">Начать обучение</button>
         </div>
       </div>
 
-      <div class="params panel">
+      <div class="card params">
         <label><span data-i18n="base">База</span> <input class="pick" id="pBase" value="unsloth/Qwen3.5-4B"></label>
         <label><span data-i18n="epochs">Эпох</span> <input class="pick num" id="pEpochs" type="number" value="1" min="1" max="5"></label>
         <label>seq <input class="pick num" id="pSeq" type="number" value="768" step="128" data-i18n-title="titleSeq"></label>
@@ -96,15 +108,15 @@
         <label>ga <input class="pick num" id="pGa" type="number" value="8" min="1" max="32" data-i18n-title="titleGa"></label>
       </div>
 
-      <div class="runbox panel" id="runBox" hidden>
-        <div class="row"><b id="runName">-</b><span class="mut" id="runEta"></span></div>
-        <div class="bar"><i id="runBar"></i></div>
+      <div class="card runbox" id="runBox" hidden>
+        <div class="row"><b id="runName">-</b><span id="runEta"></span></div>
+        <div class="progress"><i id="runBar"></i></div>
         <div class="row mut small"><span id="runSteps" data-i18n="stepZero">шаг 0</span><span id="runLoss" data-i18n="lossDash">loss: нет данных</span></div>
       </div>
 
       <div class="cats" id="cats"></div>
 
-      <div class="adder panel">
+      <div class="card adder">
         <div class="adder-head">
           <b data-i18n="addMaterial">Добавить материал</b>
           <span class="mut small" data-i18n="addMaterialHint">JSONL с messages (как в CONVENTIONS.md) или текст: сохранится как карточка материала</span>
@@ -112,7 +124,7 @@
         <div class="adder-row">
           <select class="pick" id="addCat"></select>
           <input class="pick" id="addName" data-i18n-placeholder="addNamePlaceholder" placeholder="название (например: дроби 6 класс)">
-          <button class="pick ghost" id="fileBtn" data-i18n-title="uploadTitle" data-i18n-label="uploadTitle" title="Загрузить файлы"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M11 4.5 5.6 9.9a1.8 1.8 0 0 0 2.5 2.5l5.2-5.2a3.2 3.2 0 0 0-4.5-4.5L3.6 7.9a4.6 4.6 0 0 0 6.5 6.5l4.4-4.4"/></svg></button>
+          <button class="pick ghost" id="fileBtn" data-i18n-title="uploadTitle" data-i18n-label="uploadTitle" title="Загрузить файлы"><svg class="ic sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M11 4.5 5.6 9.9a1.8 1.8 0 0 0 2.5 2.5l5.2-5.2a3.2 3.2 0 0 0-4.5-4.5L3.6 7.9a4.6 4.6 0 0 0 6.5 6.5l4.4-4.4"/></svg></button>
           <input type="file" id="fileInput" multiple accept=".jsonl,.json,.txt,.md" hidden>
         </div>
         <textarea id="addText" rows="4" data-i18n-placeholder="addTextPlaceholder" placeholder="Вставь текст материала или JSONL…"></textarea>
@@ -122,12 +134,12 @@
             <option value="jsonl">JSONL</option>
           </select>
           <div class="spacer"></div>
-          <button class="btn allow" id="addBtn" data-i18n="addBtn">Добавить</button>
+          <button class="btn btn-sm" id="addBtn" data-i18n="addBtn">Добавить</button>
         </div>
       </div>
     </section>
 
-    <div class="composer panel" id="composerEl">
+    <div class="card composer" id="composerEl">
       <div class="composer-inner">
         <textarea id="input" rows="1" data-i18n-placeholder="inputPlaceholder" placeholder="Задача для Nexus…  Enter: отправить, Shift+Enter: новая строка"></textarea>
         <button id="send" class="send" data-i18n="send">Отправить</button>
@@ -137,16 +149,18 @@
   </main>
 </div>
 
-<div class="modal" id="modal" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-head">
-      <span class="pill warn" id="modalTitle" data-i18n="approval">Требуется разрешение</span>
+<div class="scrim" id="modal" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="dialog-h">
+      <span class="badge warn" id="modalTitle" data-i18n="approval">Требуется разрешение</span>
       <span class="modal-tool" id="modalTool"></span>
     </div>
-    <pre class="modal-args" id="modalArgs"></pre>
-    <div class="modal-actions">
-      <button class="btn deny" id="deny" data-i18n="deny">Отклонить</button>
-      <button class="btn allow" id="allow" data-i18n="allow">Разрешить</button>
+    <div class="dialog-b">
+      <pre class="modal-args" id="modalArgs"></pre>
+    </div>
+    <div class="dialog-f">
+      <button class="btn btn-2" id="deny" data-i18n="deny">Отклонить</button>
+      <button class="btn" id="allow" data-i18n="allow">Разрешить</button>
     </div>
   </div>
 </div>
