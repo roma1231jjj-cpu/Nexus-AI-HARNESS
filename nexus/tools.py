@@ -22,6 +22,9 @@ from .config import SHOTS
 from .safety import is_dangerous as _is_dangerous
 
 MAX_OUTPUT = 12000
+# Порог обрезки одной строки при fs_read: минифицированные JS/JSON-строки
+# длиннее 1200 символов «читались», но разобрать их было нельзя.
+LINE_CUT = 6000
 MAX_CAPTURE = 256 * 1024
 MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_LIMIT = 2000
@@ -134,8 +137,10 @@ def _read(ctx: Ctx, path: str, offset: int = 1, limit: int = 400) -> str:
     shown_to = start
     for index, line in enumerate(chunk, start=start + 1):
         shown = line
-        if len(shown) > 1200:
-            shown = shown[:1200] + f"… [строка обрезана, всего {len(line)} симв.]"
+        if len(shown) > LINE_CUT:
+            # 1200 давил минифицированные JS/JSON в нечитаемую кашу: полный
+            # вывод всё равно ограничен бюджетом ниже.
+            shown = shown[:LINE_CUT] + f"… [строка обрезана, всего {len(line)} симв.]"
         row = f"{index:>5}  {shown}"
         if rows and used + len(row) > budget:
             rows.append("… [вывод обрезан по размеру; уменьши limit или читай дальше]")

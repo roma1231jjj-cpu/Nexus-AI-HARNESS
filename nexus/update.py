@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,12 @@ CHECK_EVERY = 6 * 3600
 BACKUP_KEEP = 3
 BACKUP_FILES = ("config.local.json", "config.json", "hooks.json", "token")
 BACKUP_NAME_RE = re.compile(r"^b-\d{8}T\d{6}Z$")
+UPDATE_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    "api.github.com",
+    "release-assets.githubusercontent.com",
+}
 
 
 def _copy_with_mode(source: Path, target: Path) -> None:
@@ -358,10 +365,19 @@ def _apply_release() -> dict[str, Any]:
         return {"ok": False, "reason": "файл обновления .exe.new — символическая ссылка",
                 "code": "ev.updateBadAsset", "vars": {}}
     url = str(asset.get("url") or "")
-    if not url.startswith("https://"):
-        # Не даём подменить exe локальным file:// или http-адресом.
+    host = urlsplit(url).hostname.lower() if url else ""
+    if urlsplit(url).scheme != "https" or host not in UPDATE_HOSTS:
+        # Не даём подменить exe адресом вне GitHub или file://-ссылкой:
+        # актуатор релиза задаёт и URL, и digest, но ограничение хостов
+        # держит даже подменённый манифест в узком коридоре.
         return {"ok": False, "reason": "в релизе небезопасная ссылка на exe",
-                "code": "ev.updateBadAsset", "vars": {}}
+                "code": "ev.updateBadAsset", "vars": {"host": host}}
+    digest = str(asset.get("digest") or "").lower()
+    if not digest.startswith("sha256:"):
+        # Релиз без_sha256 не ставим: «что дали, то и поставим» — это не
+        # проверка, а надежда.
+        return {"ok": False, "reason": "в релизе нет sha256-дайджеста ассета",
+                "code": "ev.updateNoDigest", "vars": {}}
     try:
         expect_size = int(asset.get("size") or 0)
     except (TypeError, ValueError):
@@ -370,7 +386,6 @@ def _apply_release() -> dict[str, Any]:
     if expect_size > max_size:
         return {"ok": False, "reason": "файл обновления слишком большой",
                 "code": "ev.updateBadAsset", "vars": {}}
-    digest = str(asset.get("digest") or "").lower()
     hasher = hashlib.sha256()
     total = 0
 
