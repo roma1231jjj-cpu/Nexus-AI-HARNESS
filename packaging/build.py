@@ -72,7 +72,7 @@ def make_icon() -> Path:
     draw.line([pt(14, 41), pt(27, 41)], fill=(237, 238, 240, 255), width=w(4))
     ax, ay = pt(38, 37.5)
     draw.rounded_rectangle([ax, ay, ax + 7 * scale * s, ay + 7 * scale * s],
-                           radius=1.5 * scale * s, fill=(232, 163, 61, 255))
+                           radius=1.5 * scale * s, fill=(110, 155, 255, 255))
 
     small = []
     for size in (16, 20):
@@ -87,10 +87,10 @@ def make_icon() -> Path:
         td.rounded_rectangle([wx0, wy0, wx1, wy1], radius=max(1, size // 12),
                              outline=(237, 238, 240, 255),
                              width=max(1, round(size * 0.09)))
-        # янтарный блок крупным планом — единственный цветовой акцент
+        # кобальтовый блок крупным планом — единственный цветовой акцент (v3)
         ax0, ay0 = round(size * 0.5), round(size * 0.56)
         td.rounded_rectangle([ax0, ay0, round(size * 0.88), round(size * 0.88)],
-                             radius=max(1, size // 10), fill=(232, 163, 61, 255))
+                             radius=max(1, size // 10), fill=(110, 155, 255, 255))
         small.append(tile)
 
     image.save(icon, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48),
