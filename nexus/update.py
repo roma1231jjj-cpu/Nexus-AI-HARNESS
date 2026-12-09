@@ -48,6 +48,16 @@ def _copy_with_mode(source: Path, target: Path) -> None:
 
 def data_backup() -> dict[str, Any]:
     """Копия критичных файлов в data/.backup перед применением обновления; данными не обмениваемся, держать 3."""
+    return _make_backup(reason="update")
+
+
+def snapshot_data() -> str:
+    """Снимок текущего состояния перед откатом (используется backup_restore). Имя возвращается, пусто при неудаче."""
+    result = _make_backup(reason="pre_restore")
+    return str(result.get("backup_name") or "") if result.get("ok") else ""
+
+
+def _make_backup(reason: str) -> dict[str, Any]:
     data = config.DATA
     if not data.is_dir():
         return {"ok": True}
@@ -71,7 +81,7 @@ def data_backup() -> dict[str, Any]:
     try:
         target.joinpath("manifest.json").write_text(
             json.dumps({"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "files": copied}, ensure_ascii=False), encoding="utf-8")
+                        "reason": reason, "files": copied}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     names: list[str] = []
@@ -85,7 +95,7 @@ def data_backup() -> dict[str, Any]:
             shutil.rmtree(root / name)
         except OSError:
             continue
-    return {"ok": True, "backup": str(target), "files": copied}
+    return {"ok": True, "backup": str(target), "backup_name": target.name, "files": copied}
 
 
 def backup_list() -> dict[str, Any]:
@@ -136,6 +146,9 @@ def backup_restore(name: str = "") -> dict[str, Any]:
     except OSError as exc:
         return {"ok": False, "reason": str(exc), "code": "ev.backupRestoreFailed",
                 "vars": {"e": str(exc)}}
+    # Снимок текущего состояния перед откатом: без него ошибочный откат
+    # необратим — вернуть «как было до отката» было нечем.
+    pre_restore = snapshot_data()
     for file in entries:
         if not file.is_file() or file.is_symlink() or file.name not in BACKUP_FILES:
             continue
@@ -151,7 +164,7 @@ def backup_restore(name: str = "") -> dict[str, Any]:
     if not restored:
         return {"ok": False, "reason": "в копии нет критичных файлов",
                 "code": "ev.backupEmpty", "vars": {"name": name}}
-    return {"ok": True, "restored": restored, "name": name}
+    return {"ok": True, "restored": restored, "name": name, "pre_restore": pre_restore}
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:

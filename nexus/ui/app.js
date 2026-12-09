@@ -59,7 +59,15 @@ function md(text) {
     let html = esc(chunk);
     html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
     html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-    html = html.replace(/(^|\n)(&gt;\s?.*)/g, "$1<span class='plan-block'>$2</span>");
+    // <plan>…</plan> промпт просит тегами, esc их прячет: рендерим как
+    // сворачиваемый блок, иначе сырые теги валяются между строк ответа.
+    const planRe = /&lt;plan&gt;([\s\S]*?)&lt;\/plan&gt;/g;
+    if (planRe.test(html)) {
+      html = html.replace(planRe, (_m, body) =>
+        `<details class="plan-details"><summary>${esc(t("planSummary"))}</summary>${body.trim().replace(/\n/g, "<br>")}</details>`);
+    } else {
+      html = html.replace(/(^|\n)(&gt;\s?.*)/g, "$1<span class='plan-block'>$2</span>");
+    }
     return html.split(/\n{2,}/).map((p) => p.trim() ? `<p>${p.replace(/\n/g, "<br>")}</p>` : "").join("");
   }).join("");
 }
@@ -1323,6 +1331,26 @@ $("stopTrainBtn").onclick = () => guard(stopTraining);
 $("fileBtn").onclick = () => $("fileInput").click();
 $("exportBtn").onclick = () => guard(exportMarkdown);
 $("restoreBtn").onclick = () => guard(restoreBackup);
+$("restartBtn").onclick = () => guard(async () => {
+  if (!confirm(t("restartConfirm"))) return;
+  const res = await api("/api/restart", {});
+  if (res.ok) {
+    notify(t("restartStarted"), true);
+    pollRestart();
+  } else notify(t("restartFailed", { e: codeText(res, "error") || t("unknownReason") }), true);
+});
+
+async function pollRestart(attempt = 0) {
+  // Демон рвёт соединение и поднимается заново на том же порту — ждём health.
+  if (attempt > 40) { clearNotify(); return; }
+  await new Promise((r) => setTimeout(r, 1500));
+  try {
+    const res = await fetch("/api/health", { cache: "no-store" });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && body.ok) { clearNotify(); notify(t("restartDone")); return; }
+  } catch { /* демон ещё перезапускается */ }
+  pollRestart(attempt + 1);
+}
 
 $("fileInput").onchange = (ev) => {
   const files = [...ev.target.files];

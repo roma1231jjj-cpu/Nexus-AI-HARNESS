@@ -291,6 +291,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            # Отказы (401/403/415) рвут keep-alive явно: клиент не должен
+            # переиспользовать соединение после неудачного запроса.
+            self.send_header("Connection", "close")
         if not extra or "Cache-Control" not in extra:
             self.send_header("Cache-Control", "no-store")
         # интерфейс и API нельзя встраивать в чужой iframe: иначе страница
@@ -470,7 +474,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._deny()
         if path == "/api/health":
-            return self._json({"ok": True, "version": VERSION})
+            # Версия без авторизации — бесплатная разведка (какая сборка и
+            # уязвимы ли её известные баги); отдаём её только своим.
+            if self._authorized():
+                return self._json({"ok": True, "version": VERSION})
+            return self._json({"ok": True})
         if path.startswith("/api/") and not self._authorized():
             return self._deny()
 
@@ -644,6 +652,13 @@ class Handler(BaseHTTPRequestHandler):
             result = update.apply()
             APP.update_state = update.check(force=True)
             return self._json({**result, "state": APP.update_state})
+
+        if path == "/api/restart":
+            self._body()
+            # Ответ отдаём сразу: перезапуск происходит после закрытия ответа.
+            threading.Thread(target=_request_restart, args=(self.server,), daemon=True).start()
+            return self._json({"ok": True, "restarting": True,
+                               "code": "ev.restartScheduled"})
 
         if path == "/api/backup/restore":
             body = self._body()
@@ -838,6 +853,50 @@ def _daemon_log(message: str) -> None:
         pass
 
 
+_RESTART = threading.Event()
+
+
+def _request_restart(server: ThreadingHTTPServer) -> None:
+    """Мягкий перезапуск: shutdown serve_forever, новый процесс dopo exit —
+    новый демон поднимает run.py на том же порту уже без старых процессов."""
+    _daemon_log("запрошен перезапуск через /api/restart")
+    _RESTART.set()
+    try:
+        server.shutdown()
+    except Exception as exc:  # noqa: BLE001
+        _daemon_log(f"shutdown при перезапуске: {type(exc).__name__}: {exc}")
+
+
+def _spawn_replacement(port: int) -> None:
+    """Запуск нового демона detached; ждёт освобождения порта до 10 с."""
+    import socket as _socket
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            with _socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                # Старый демон ещё держит порт — ждём.
+                time.sleep(0.3)
+        except OSError:
+            break
+    root = config.ROOT
+    script = root / "run.py"
+    if not script.exists():
+        _daemon_log("перезапуск отменён: run.py не найден")
+        return
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([sys.executable, str(script), str(port)],
+                         cwd=str(root), creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL)
+        _daemon_log("новый демон запущен")
+    except OSError as exc:
+        _daemon_log(f"перезапуск не удался: {exc}")
+
+
 def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
     _daemon_log(f"запуск на http://{host}:{port}/, версия {VERSION}")
     # Браузер агента не должен открывать собственный UI: в его DOM лежит токен.
@@ -858,8 +917,10 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
     _install_signal_handlers()
     print(f"Nexus-AI-HARNESS: http://{host}:{port}/  (модель: {APP.cfg.get('model') or '—'}, "
           f"режим: {APP.cfg.get('mode')})")
+    restarting = False
     try:
         server.serve_forever()
+        restarting = _RESTART.is_set()
     except KeyboardInterrupt:
         print("\nостановлено")
     except Exception as exc:  # noqa: BLE001
@@ -874,3 +935,5 @@ def serve(port: int = 8848, host: str = "127.0.0.1") -> None:
             APP.hub.stop()
         except Exception as exc:  # noqa: BLE001
             _daemon_log(f"ошибка закрытия браузера: {exc}")
+    if restarting:
+        _spawn_replacement(port)

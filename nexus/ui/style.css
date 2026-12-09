@@ -312,6 +312,20 @@ html, body {
   margin-bottom: var(--s-2);
 }
 
+.plan-details {
+  margin-bottom: var(--s-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.plan-details > summary {
+  cursor: pointer;
+  font: var(--w-med) var(--fs-xs)/18px var(--font-mono);
+  color: var(--text-3);
+  user-select: none;
+}
+.plan-details > summary:hover { color: var(--text-2); }
+.plan-details[open] > summary { color: var(--text-2); }
+
 /* карточка инструмента: терминальная строка вызова */
 .tool {
   margin: var(--s-2) 0;
