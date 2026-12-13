@@ -256,6 +256,47 @@ def _stream_ollama(conf: dict[str, Any], model: str, messages: list[dict[str, An
     yield {"type": "done"}
 
 
+_THINK_OPEN = "<think"
+_THINK_CLOSE = "</think"
+
+
+def _strip_reasoning(pending: str, in_think: bool, chunk: str) -> tuple[str, str, bool]:
+    # Состояние живёт в вызове стрима, а не в модуле: две параллельные сессии
+    # больше не перетирают буфер друг друга.
+    pending += chunk
+    out = []
+    while pending:
+        if in_think:
+            end = pending.find(_THINK_CLOSE)
+            if end < 0:
+                return "".join(out), pending[-len(_THINK_CLOSE):], True
+            after = pending.find(">", end + len(_THINK_CLOSE))
+            if after < 0:
+                return "".join(out), pending[end:], True
+            pending = pending[after + 1:]
+            in_think = False
+            continue
+        start = pending.find(_THINK_OPEN)
+        if start < 0:
+            keep = 0
+            for size in range(min(len(_THINK_OPEN) - 1, len(pending)), 0, -1):
+                if _THINK_OPEN.startswith(pending[-size:]):
+                    keep = size
+                    break
+            cut = len(pending) - keep
+            out.append(pending[:cut])
+            pending = pending[cut:]
+            break
+        out.append(pending[:start])
+        after = pending.find(">", start + len(_THINK_OPEN))
+        if after < 0:
+            pending = pending[start:]
+            return "".join(out), pending, False
+        pending = pending[after + 1:]
+        in_think = True
+    return "".join(out), pending, in_think
+
+
 def _stream_openai(conf: dict[str, Any], model: str, messages: list[dict[str, Any]],
                    tools: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     key = os.environ.get(conf.get("api_key_env", ""), "")
@@ -263,6 +304,14 @@ def _stream_openai(conf: dict[str, Any], model: str, messages: list[dict[str, An
         raise ProviderError(f"не задан {conf['api_key_env']}")
     url = conf.get("base_url", "").rstrip("/") + "/chat/completions"
     payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    max_tokens = conf.get("max_tokens")
+    if isinstance(max_tokens, int) and max_tokens > 0:
+        payload["max_tokens"] = max_tokens
+    template = conf.get("chat_template_kwargs")
+    if isinstance(template, dict) and template:
+        payload["chat_template_kwargs"] = template
+    pending = ""
+    in_think = False
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -295,16 +344,20 @@ def _stream_openai(conf: dict[str, Any], model: str, messages: list[dict[str, An
                     continue
                 content = delta.get("content")
                 if isinstance(content, str) and content:
-                    yield {"type": "text", "text": content}
+                    text, pending, in_think = _strip_reasoning(pending, in_think, content)
+                    if text:
+                        yield {"type": "text", "text": text}
                 for tc in delta.get("tool_calls") or []:
                     if not isinstance(tc, dict):
                         continue
                     idx = tc.get("index", 0)
                     if not isinstance(idx, (int, str)):
                         idx = 0
-                    if idx not in partial and len(partial) >= MAX_TOOL_CALLS:
-                        raise ProviderError("провайдер: слишком много вызовов инструментов")
-                    slot = partial.setdefault(idx, {"id": "", "name": "", "args": ""})
+                    if idx not in partial:
+                        if len(partial) >= MAX_TOOL_CALLS:
+                            continue  # llama.cpp дублирует вызовы — игнорируем лишние
+                        partial[idx] = {"id": "", "name": "", "args": ""}
+                    slot = partial[idx]
                     if tc.get("id"):
                         slot["id"] = str(tc["id"])
                     fn = tc.get("function") or {}
@@ -328,9 +381,15 @@ def _stream_openai(conf: dict[str, Any], model: str, messages: list[dict[str, An
                             raise ProviderError(
                                 "провайдер: слишком большой объём аргументов инструментов")
                         slot["args"] += piece
+    # llama.cpp отдаёт дубли tool_calls (та же имя+аргументы) — не выдаем повторно.
+    seen_calls: set[tuple[str, str]] = set()
     for pos, slot in enumerate(partial.values()):
         if not slot["name"]:
             continue
+        dedup_key = (slot["name"], slot["args"])
+        if dedup_key in seen_calls:
+            continue
+        seen_calls.add(dedup_key)
         try:
             args = json.loads(slot["args"] or "{}")
         except (json.JSONDecodeError, RecursionError):

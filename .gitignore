@@ -32,3 +32,6 @@ data/hooks.json
 data/train.json
 data/training/
 !data/training/.gitkeep
+
+# личный промпт (переопределяет стиль ответов) — не в публичный репозиторий
+data/prompt.md

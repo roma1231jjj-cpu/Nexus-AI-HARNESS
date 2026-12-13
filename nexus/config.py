@@ -375,8 +375,19 @@ def system_prompt(cfg: dict) -> str:
             "пересказа задачи."
         )
 
+    extra = ""
+    prompt_file = DATA / "prompt.md"
+    try:
+        if prompt_file.is_file():
+            text = prompt_file.read_text(encoding="utf-8").strip()
+            if text:
+                extra = "\n\n" + text
+    except OSError:
+        extra = ""
+
     return (
         BASE_STYLE
+        + extra
         + f"\n\nРежим доступа: {mode['name']}. {rules}"
         + thinking
         + f"\n\nОкружение: Windows, рабочая папка {cfg.get('workspace')}."
