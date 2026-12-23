@@ -879,17 +879,20 @@ def _spawn_replacement(port: int) -> None:
                 time.sleep(0.3)
         except OSError:
             break
-    root = config.ROOT
-    script = root / "run.py"
-    if not script.exists():
-        _daemon_log("перезапуск отменён: run.py не найден")
-        return
     flags = 0
     if os.name == "nt":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    if config.FROZEN:
+        cmd = [sys.executable, "--port", str(port), "--no-browser"]
+    else:
+        root = config.ROOT
+        script = root / "run.py"
+        if not script.exists():
+            _daemon_log("перезапуск отменён: run.py не найден")
+            return
+        cmd = [sys.executable, str(script), str(port)]
     try:
-        subprocess.Popen([sys.executable, str(script), str(port)],
-                         cwd=str(root), creationflags=flags,
+        subprocess.Popen(cmd, cwd=config.ROOT, creationflags=flags,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL)
         _daemon_log("новый демон запущен")

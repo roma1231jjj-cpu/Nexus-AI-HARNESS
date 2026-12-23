@@ -379,7 +379,7 @@ def system_prompt(cfg: dict) -> str:
     prompt_file = DATA / "prompt.md"
     try:
         if prompt_file.is_file():
-            text = prompt_file.read_text(encoding="utf-8").strip()
+            text = prompt_file.read_text(encoding="utf-8").strip()[:8192]  # P2-7: лимит 8КБ
             if text:
                 extra = "\n\n" + text
     except OSError:

@@ -34,7 +34,7 @@ STAMP = ROOT / "data" / ".update-check"
 CHECK_EVERY = 6 * 3600
 BACKUP_KEEP = 3
 BACKUP_FILES = ("config.local.json", "config.json", "hooks.json", "token")
-BACKUP_NAME_RE = re.compile(r"^b-\d{8}T\d{6}Z$")
+BACKUP_NAME_RE = re.compile(r"^b-\d{8}T\d{6}(?:\.\d+)?(?:-\d+)?Z$")
 UPDATE_HOSTS = {
     "github.com",
     "objects.githubusercontent.com",
@@ -69,8 +69,14 @@ def _make_backup(reason: str) -> dict[str, Any]:
     if not data.is_dir():
         return {"ok": True}
     root = data / ".backup"
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    target = root / f"b-{stamp}"
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    suffix = f".{int(time.time() * 1e6) % 1000000}Z"  # микросекунды, без дробной части
+    target = root / f"b-{stamp}{suffix}"
+    # Счётчик на случай collisions в пределах ~1 мс.
+    counter = 1
+    while target.is_dir() or target.exists():
+        target = root / f"b-{stamp}-{counter}Z"
+        counter += 1
     try:
         target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

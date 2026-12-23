@@ -381,15 +381,26 @@ def _stream_openai(conf: dict[str, Any], model: str, messages: list[dict[str, An
                             raise ProviderError(
                                 "провайдер: слишком большой объём аргументов инструментов")
                         slot["args"] += piece
-    # llama.cpp отдаёт дубли tool_calls (та же имя+аргументы) — не выдаем повторно.
+    # Финальный flush хвоста: если поток оборвался на префиксе <think, <t, «...<th» —
+    # символы не теряются молча (аудит 1.2.5 P1-5).
+    if pending and not in_think:
+        yield {"type": "text", "text": pending}
+    # llama.cpp дублирует tool_calls — дедупликация: по id (уникальный ключ),
+    # для вызовов без id — по (name, args) (аудит 1.2.5 P1-6).
+    seen_ids: set[str] = set()
     seen_calls: set[tuple[str, str]] = set()
     for pos, slot in enumerate(partial.values()):
         if not slot["name"]:
             continue
-        dedup_key = (slot["name"], slot["args"])
-        if dedup_key in seen_calls:
-            continue
-        seen_calls.add(dedup_key)
+        if slot["id"]:
+            if slot["id"] in seen_ids:
+                continue
+            seen_ids.add(slot["id"])
+        else:
+            dedup_key = (slot["name"], slot["args"])
+            if dedup_key in seen_calls:
+                continue
+            seen_calls.add(dedup_key)
         try:
             args = json.loads(slot["args"] or "{}")
         except (json.JSONDecodeError, RecursionError):
