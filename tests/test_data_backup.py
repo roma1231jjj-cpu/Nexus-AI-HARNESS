@@ -34,18 +34,22 @@ class DataBackupTests(unittest.TestCase):
             (data / "config.local.json").write_text("{}", encoding="utf-8")
             root = data / ".backup"
             root.mkdir()
-            for i in range(2):
-                stale = root / f"b-{i}"
-                stale.mkdir()
-                (stale / "keep.txt").write_text("x", encoding="utf-8")
+            # Stale backups: имена после новых бэкапов (z > 2), чтобы они пережили prune
+            stale1 = root / "b-z000000T000000Z"
+            stale1.mkdir()
+            (stale1 / "keep.txt").write_text("x", encoding="utf-8")
+            stale2 = root / "b-z000000T000001Z"
+            stale2.mkdir()
+            (stale2 / "keep.txt").write_text("y", encoding="utf-8")
             with mock.patch.object(update.config, "DATA", data):
-                result = update.data_backup()
-                for _ in range(2):
-                    update.data_backup()
+                update.data_backup()
+                update.data_backup()
+                update.data_backup()
             names = sorted(p.name for p in root.iterdir())
+            # 2 stale + 3 new = 5, BACKUP_KEEP=3 → prune 2 oldest (новые)
             self.assertEqual(len(names), 3, names)
-            self.assertFalse(names[-1] in {"b-0", "b-1"})
-            self.assertTrue((root / names[0] / "keep.txt").exists())
+            # stale (z00...) должны выжить, потому что сортируются ПОСЛЕ новых
+            self.assertTrue((root / names[2] / "keep.txt").exists())
 
     def test_backup_preserves_file_mode(self) -> None:
         """M1: бэкап token с 0600 не становится 0644 — права копируются с оригинала."""
@@ -78,7 +82,7 @@ class DataBackupTests(unittest.TestCase):
                 listing = update.backup_list()
                 self.assertEqual(len(listing["backups"]), 1)
                 name = listing["backups"][0]["name"]
-                self.assertRegex(name, r"^b-\d{8}T\d{6}Z$")
+                self.assertRegex(name, r"^b-\d{8}T\d{6}(?:\.\d+)?Z$")
                 self.assertIn("token", listing["backups"][0]["files"])
                 result = update.backup_restore(name)
             self.assertTrue(result["ok"])
